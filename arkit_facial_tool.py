@@ -115,6 +115,14 @@ PICKER_UI_LAYOUT = {
     "Pucker_Funnel": (6, 0, 2), "LowerLip": (6, 4, 2), "Jaw": (7, 4, 2),
 }
 
+# Translation channels that have no animation purpose on one-axis controls.
+# Keep these locked and hidden so the Channel Box only exposes useful axes.
+UNUSED_CONTROL_AXES = {
+    "Pucker_Funnel": ("Y",),
+    "EyeWide_L": ("X",),
+    "EyeWide_R": ("X",),
+}
+
 # (control, axis): [(positive channel, weight), (negative channel, negative-side weight)]
 # Negative-side weights are stored positive; network signs/conditions are generated.
 MAPPING = {
@@ -382,6 +390,7 @@ def create_head_follow_switch(head_controller, enabled=False):
     # face guide, matching the visual hierarchy of the facial picker.
     cmds.setAttr(zero + ".translateX", 0.0)
     cmds.setAttr(zero + ".translateY", -6.05)
+    cmds.setAttr(zero + ".translateZ", 0.0)
     if not cmds.objExists(switch + ".followHead"):
         cmds.addAttr(switch, longName="followHead", attributeType="enum",
                      enumName="World:Head", defaultValue=1 if enabled else 0,
@@ -419,6 +428,7 @@ def update_follow_switch_position():
     try:
         cmds.setAttr(zero + ".translateX", 0.0)
         cmds.setAttr(zero + ".translateY", -6.05)
+        cmds.setAttr(zero + ".translateZ", 0.0)
         return True
     except RuntimeError:
         return False
@@ -472,6 +482,9 @@ def create_animator_rig(head_controller=None, follow_head=False):
             cmds.setAttr(ctrl + ".translateX", 0)
             cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-1, 0), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
+        elif name.startswith("EyeWide"):
+            # EyeWide is a single-axis upward control: Y 0..1 only.
+            cmds.transformLimits(ctrl, ty=(0, 1), ety=(1, 1))
         elif name in ("UpperLip", "LowerLip"):
             # Lip roll is an explicit 0..1 custom channel, not X movement.
             roll_attr = "mouthRollUpper" if name == "UpperLip" else "mouthRollLower"
@@ -490,13 +503,25 @@ def create_animator_rig(head_controller=None, follow_head=False):
         elif name == "Jaw":
             # Jaw opens only downward. Positive Y has no ARKit mapping.
             cmds.transformLimits(ctrl, tx=(-1, 1), etx=(1, 1), ty=(-1, 0), ety=(1, 1))
+        for axis in UNUSED_CONTROL_AXES.get(name, ()):
+            plug = ctrl + ".translate" + axis
+            cmds.setAttr(plug, lock=False)
+            cmds.cutKey(plug, clear=True)
+            cmds.setAttr(plug, 0)
+            limit_flag = "tx" if axis == "X" else "ty"
+            enable_flag = "etx" if axis == "X" else "ety"
+            cmds.transformLimits(ctrl, **{limit_flag: (0, 0), enable_flag: (1, 1)})
+            cmds.setAttr(plug, lock=True, keyable=False, channelBox=False)
         # Re-layout is safe: animator keys remain on the child control.
         cmds.setAttr(zero + ".translateX", x)
         cmds.setAttr(zero + ".translateY", y)
+        # Keep every control ZERO group on the same facial-picker plane.
+        cmds.setAttr(zero + ".translateZ", 0.0)
         _style_control_curve(ctrl, name)
         for axis in "XY":
             src, dst = _control_driver_plug(name, axis), ANIM_NODE + "." + name + "_" + axis
-            if name.startswith(("Brow", "Cheek", "NoseSneer", "Blink")) and axis == "X":
+            if ((name.startswith(("Brow", "Cheek", "NoseSneer", "Blink")) and axis == "X")
+                    or axis in UNUSED_CONTROL_AXES.get(name, ())):
                 if cmds.isConnected(src, dst):
                     cmds.disconnectAttr(src, dst)
                 continue

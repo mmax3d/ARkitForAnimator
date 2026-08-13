@@ -42,7 +42,7 @@ def _install():
     button = cmds.shelfButton(
         parent=shelf_name,
         label=button_label,
-        annotation="Open ARkitForAnimators - 청강 융합콘텐츠스쿨 김도형 교수",
+        annotation="ARkitForAnimators 열기 - 청강 융합콘텐츠스쿨 김도형 교수",
         image1="pythonFamily.png",
         style="iconAndTextVertical",
         sourceType="python",
