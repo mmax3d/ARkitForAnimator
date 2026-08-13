@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+samples/
+*.wav
+*.mov
+*.mp4
+*.ma
+*.mb
