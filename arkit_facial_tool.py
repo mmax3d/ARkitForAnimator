@@ -27,7 +27,7 @@ import maya.OpenMayaUI as omui
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 
 ARKIT_52 = (
@@ -49,12 +49,14 @@ ARKIT_52 = (
 BASE_DATA_NODE = "ARKit_DATA_52"
 BASE_FINAL_NODE = "FINAL_ARKIT_52"
 BASE_ANIM_NODE = "ARKit_ANIMATOR_CORRECTION"
+BASE_VROID_NODE = "FINAL_VROID_EXPRESSIONS"
 BASE_RIG_GROUP = "ARKit_FacialControls_GRP"
 BASE_PLACEMENT_GROUP = "ARKit_FacialControls_PLACEMENT_GRP"
 ACTIVE_NAMESPACE = ""
 DATA_NODE = BASE_DATA_NODE
 FINAL_NODE = BASE_FINAL_NODE
 ANIM_NODE = BASE_ANIM_NODE
+VROID_NODE = BASE_VROID_NODE
 RIG_GROUP = BASE_RIG_GROUP
 PLACEMENT_GROUP = BASE_PLACEMENT_GROUP
 NETWORK_GROUP = "ARKit_AdditiveNetwork_GRP"
@@ -75,8 +77,8 @@ DEFAULT_EYE_RIG = {
 # Values are intentionally conservative starter weights and are meant to be tuned.
 CONTROL_LAYOUT = {
     # Front-facing animator convention: character R is screen-left, L is screen-right.
-    "BrowOuter_R": (-4.0, 6.15), "BrowDown_R": (-2.0, 6.15),
-    "BrowInner": (0.0, 6.15), "BrowDown_L": (2.0, 6.15), "BrowOuter_L": (4.0, 6.15),
+    "BrowOuter_R": (-4.0, 6.15), "BrowDown_R": (-2.0, 6.60),
+    "BrowInner": (0.0, 6.15), "BrowDown_L": (2.0, 6.60), "BrowOuter_L": (4.0, 6.15),
     "EyeWide_R": (-4.05, 4.25), "EyeAim_R": (-2.70, 3.58),
     "EyeAim_L": (2.70, 3.58), "EyeWide_L": (4.05, 4.25),
     "Blink_R": (-4.05, 3.05), "Blink_L": (4.05, 3.05),
@@ -102,6 +104,11 @@ CONTROL_SCALE = {
     "Pucker_Funnel": (.68, .50), "Jaw": (.72, .50),
 }
 
+# Animator channels remain normalized at -1..1, while each ZERO group scales
+# the visible world-space travel so neighboring picker curves do not overlap.
+CONTROL_TRAVEL = 1.0
+CONTROL_WORLD_TRAVEL = 0.4
+
 PICKER_UI_LAYOUT = {
     "BrowOuter_R": (0, 0, 2), "BrowDown_R": (0, 2, 2), "BrowInner": (0, 4, 2),
     "BrowDown_L": (0, 6, 2), "BrowOuter_L": (0, 8, 2),
@@ -122,6 +129,14 @@ UNUSED_CONTROL_AXES = {
     "EyeWide_L": ("X",),
     "EyeWide_R": ("X",),
 }
+
+
+def _unused_control_axes(name, vroid=False):
+    """Return mode-specific channels that should be locked and hidden."""
+    axes = list(UNUSED_CONTROL_AXES.get(name, ()))
+    if vroid and name in ("Squint_L", "Squint_R"):
+        axes.append("X")
+    return tuple(axes)
 
 # (control, axis): [(positive channel, weight), (negative channel, negative-side weight)]
 # Negative-side weights are stored positive; network signs/conditions are generated.
@@ -161,6 +176,41 @@ MAPPING = {
     ("Jaw", "Y"): [("jawOpen", 1.0, "neg")],
 }
 
+# Retarget the controller-driven ARKit result to standard VRoid morphs.
+# Multiple ARKit inputs are deliberately averaged where the VRoid target is
+# not side-specific, preventing left/right values from doubling the output.
+VROID_MAPPING = {
+    "Fcl_EYE_Close_L": [("eyeBlinkLeft", 1.0)],
+    "Fcl_EYE_Close_R": [("eyeBlinkRight", 1.0)],
+    "Fcl_EYE_Spread": [("eyeWideLeft", 0.5), ("eyeWideRight", 0.5)],
+    "Fcl_EYE_Joy_L": [("eyeSquintLeft", 1.0)],
+    "Fcl_EYE_Joy_R": [("eyeSquintRight", 1.0)],
+    "Fcl_BRW_Surprised": [("browInnerUp", 0.5),
+                            ("browOuterUpLeft", 0.25), ("browOuterUpRight", 0.25)],
+    "Fcl_BRW_Angry": [("browDownLeft", 0.5), ("browDownRight", 0.5)],
+    "Fcl_MTH_Close": [("mouthClose", 1.0)],
+    "Fcl_MTH_A": [("jawOpen", 1.0)],
+    "Fcl_MTH_I": [("mouthStretchLeft", 0.5), ("mouthStretchRight", 0.5)],
+    "Fcl_MTH_U": [("mouthPucker", 0.5)],
+    "Fcl_MTH_Small": [("mouthPucker", 1.0)],
+    "Fcl_MTH_O": [("mouthFunnel", 1.0)],
+    "Fcl_MTH_Up": [("mouthUpperUpLeft", 0.5), ("mouthUpperUpRight", 0.5)],
+    "Fcl_MTH_Down": [("mouthLowerDownLeft", 0.5), ("mouthLowerDownRight", 0.5)],
+    "Fcl_MTH_Joy": [("mouthSmileLeft", 0.5), ("mouthSmileRight", 0.5)],
+    "Fcl_MTH_Sorrow": [("mouthFrownLeft", 0.5), ("mouthFrownRight", 0.5)],
+    "Fcl_MTH_Angry": [("mouthPressLeft", 0.5), ("mouthPressRight", 0.5)],
+}
+
+# Animator-authored full-face VRoid expressions. These are intentionally kept
+# separate from captured ARKit values so they can be keyed as animation layers.
+VROID_EMOTION_CHANNELS = (
+    ("Joy", "Fcl_ALL_Joy"),
+    ("Angry", "Fcl_ALL_Angry"),
+    ("Sorrow", "Fcl_ALL_Sorrow"),
+    ("Surprised", "Fcl_ALL_Surprised"),
+    ("Fun", "Fcl_ALL_Fun"),
+)
+
 
 def _safe(name):
     return re.sub(r"[^A-Za-z0-9_]", "_", name)
@@ -172,11 +222,12 @@ def _with_namespace(name, namespace=None):
 
 
 def _set_active_namespace(namespace=""):
-    global ACTIVE_NAMESPACE, DATA_NODE, FINAL_NODE, ANIM_NODE, RIG_GROUP, PLACEMENT_GROUP, HEAD_CONSTRAINT
+    global ACTIVE_NAMESPACE, DATA_NODE, FINAL_NODE, ANIM_NODE, VROID_NODE, RIG_GROUP, PLACEMENT_GROUP, HEAD_CONSTRAINT
     ACTIVE_NAMESPACE = (namespace or "").strip(":")
     DATA_NODE = _with_namespace(BASE_DATA_NODE)
     FINAL_NODE = _with_namespace(BASE_FINAL_NODE)
     ANIM_NODE = _with_namespace(BASE_ANIM_NODE)
+    VROID_NODE = _with_namespace(BASE_VROID_NODE)
     RIG_GROUP = _with_namespace(BASE_RIG_GROUP)
     PLACEMENT_GROUP = _with_namespace(BASE_PLACEMENT_GROUP)
     HEAD_CONSTRAINT = _with_namespace("ARKit_FacialControls_HEAD_parentConstraint")
@@ -218,6 +269,49 @@ def _control_driver_plug(control, axis):
     return "%s.translate%s" % (_control_node(control), axis)
 
 
+def _control_travel(control, axis):
+    if axis == "X" and control in ("UpperLip", "LowerLip"):
+        return 1.0  # Custom mouthRoll channel; it does not move in world space.
+    return CONTROL_TRAVEL
+
+
+def _normalized_control_source(control, axis, destination):
+    """Upgrade legacy compact-channel rigs while preserving their output."""
+    raw = _control_driver_plug(control, axis)
+    travel = _control_travel(control, axis)
+    if not raw.endswith(("translateX", "translateY")):
+        return raw
+    node = _with_namespace("ARKit_CTRL_NORM_%s_%s" % (_safe(control), axis))
+    if travel == 1.0:
+        # Older builds stored physical 0.35 values and multiplied them back to
+        # one. Convert those keys/values to normalized channels before removing
+        # the obsolete normalizer.
+        if cmds.objExists(node):
+            multiplier = float(cmds.getAttr(node + ".input2"))
+            key_count = cmds.keyframe(raw, query=True, keyframeCount=True) or 0
+            if key_count:
+                cmds.scaleKey(raw, valueScale=multiplier)
+            elif cmds.getAttr(raw, settable=True):
+                cmds.setAttr(raw, cmds.getAttr(raw) * multiplier)
+            cmds.delete(node)
+        return raw
+    direct_connection = cmds.isConnected(raw, destination)
+    if not cmds.objExists(node):
+        node = cmds.createNode("multDoubleLinear", name=node)
+    if direct_connection:
+        cmds.disconnectAttr(raw, destination)
+        key_count = cmds.keyframe(raw, query=True, keyframeCount=True) or 0
+        if key_count:
+            cmds.scaleKey(raw, valueScale=travel)
+        elif cmds.getAttr(raw, settable=True):
+            cmds.setAttr(raw, cmds.getAttr(raw) * travel)
+    if not cmds.isConnected(raw, node + ".input1"):
+        cmds.connectAttr(raw, node + ".input1", force=True)
+    cmds.setAttr(node + ".input2", 1.0 / travel)
+    _hide_from_history(node)
+    return node + ".output"
+
+
 def _ensure_network(name):
     if cmds.objExists(name):
         return _hide_from_history(name)
@@ -251,8 +345,22 @@ def create_data_nodes():
             _ensure_attr(anim, control + "_" + axis, minimum=-1.0, maximum=1.0)
     if not cmds.objExists(anim + ".mappingJson"):
         cmds.addAttr(anim, longName="mappingJson", dataType="string")
+    if not cmds.objExists(anim + ".outputMode"):
+        cmds.addAttr(anim, longName="outputMode", dataType="string")
+        cmds.setAttr(anim + ".outputMode", "ARKit", type="string")
     cmds.setAttr(anim + ".mappingJson", json.dumps(_mapping_json(), sort_keys=True), type="string")
     return data, final, anim
+
+
+def vroid_mode_enabled():
+    plug = ANIM_NODE + ".outputMode"
+    return bool(cmds.objExists(plug) and (cmds.getAttr(plug) or "").upper() == "VROID")
+
+
+def _set_output_mode(vroid=False):
+    create_data_nodes()
+    cmds.setAttr(ANIM_NODE + ".outputMode", "VRoid" if vroid else "ARKit", type="string")
+    return "VRoid" if vroid else "ARKit"
 
 
 def _validate_data_nodes():
@@ -434,15 +542,108 @@ def update_follow_switch_position():
         return False
 
 
-def create_animator_rig(head_controller=None, follow_head=False):
+def _create_vroid_emotion_control():
+    """Create a selectable text control exposing keyable VRoid emotions."""
+    ctrl = _with_namespace("ARKit_CTRL_Emotion")
+    zero = ctrl + "_ZERO"
+    if not cmds.objExists(ctrl):
+        ctrl = cmds.createNode("transform", name=ctrl)
+        zero = cmds.group(ctrl, name=zero)
+        cmds.parent(zero, RIG_GROUP)
+        cmds.setAttr(ctrl + ".scaleX", 0.55)
+        cmds.setAttr(ctrl + ".scaleY", 0.55)
+        cmds.setAttr(ctrl + ".scaleZ", 0.55)
+    # Rebuild missing text shapes on older/broken controls. Maya textCurves
+    # creates a hierarchy per letter, so instance each shape directly under
+    # the controller before deleting the temporary hierarchy.
+    direct_shapes = cmds.listRelatives(ctrl, shapes=True, fullPath=True) or []
+    if direct_shapes:
+        cmds.delete(direct_shapes)
+    temporary = cmds.textCurves(font="Arial", text="Emotion")[0]
+    text_shapes = [node for node in
+                   (cmds.listRelatives(temporary, allDescendents=True,
+                                       fullPath=True) or [])
+                   if cmds.nodeType(node) == "nurbsCurve"]
+    for shape in text_shapes:
+        degree = cmds.getAttr(shape + ".degree")
+        form = cmds.getAttr(shape + ".form")
+        flat_points = cmds.xform(shape + ".cv[*]", query=True,
+                                 worldSpace=True, translation=True) or []
+        points = [tuple(flat_points[index:index + 3])
+                  for index in range(0, len(flat_points), 3)]
+        if not points:
+            continue
+        duplicate = cmds.curve(degree=degree, point=points)
+        if form and len(points) > degree:
+            duplicate = cmds.closeCurve(duplicate, constructionHistory=False,
+                                        replaceOriginal=True)[0]
+        for duplicate_shape in cmds.listRelatives(duplicate, shapes=True,
+                                                   fullPath=True) or []:
+            cmds.parent(duplicate_shape, ctrl, shape=True, relative=True)
+        if cmds.objExists(duplicate):
+            cmds.delete(duplicate)
+    cmds.delete(temporary)
+    child_transforms = cmds.listRelatives(ctrl, children=True, type="transform",
+                                          fullPath=True) or []
+    if child_transforms:
+        cmds.delete(child_transforms)
+    for shape in cmds.listRelatives(ctrl, shapes=True, fullPath=True) or []:
+        cmds.setAttr(shape + ".overrideEnabled", 1)
+        cmds.setAttr(shape + ".overrideColor", 9)
+    if not cmds.objExists(ctrl + ".emotionChannels"):
+        cmds.addAttr(ctrl, longName="emotionChannels", attributeType="enum",
+                     enumName="VRoid Emotions", keyable=False)
+        cmds.setAttr(ctrl + ".emotionChannels", channelBox=True, lock=True)
+    for attr, _target in VROID_EMOTION_CHANNELS:
+        if not cmds.objExists(ctrl + "." + attr):
+            cmds.addAttr(ctrl, longName=attr, attributeType="double",
+                         minValue=0.0, maxValue=1.0, defaultValue=0.0,
+                         keyable=True)
+    for attr in ("tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "sz", "v"):
+        cmds.setAttr(ctrl + "." + attr, lock=True, keyable=False, channelBox=False)
+    cmds.setAttr(zero + ".translateX", 5.923)
+    cmds.setAttr(zero + ".translateY", -5.217)
+    cmds.setAttr(zero + ".translateZ", 0.0)
+    cmds.setAttr(zero + ".rotateX", 0.0)
+    cmds.setAttr(zero + ".rotateY", 0.0)
+    cmds.setAttr(zero + ".rotateZ", 0.0)
+    cmds.setAttr(zero + ".scaleX", 2.407)
+    cmds.setAttr(zero + ".scaleY", 2.407)
+    cmds.setAttr(zero + ".scaleZ", 2.407)
+    return ctrl
+
+
+def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
     create_data_nodes()
+    if vroid is None:
+        vroid = vroid_mode_enabled()
+    else:
+        _set_output_mode(vroid)
     if not cmds.objExists(RIG_GROUP):
         cmds.group(empty=True, name=RIG_GROUP)
     _ensure_placement_group()
+    if vroid:
+        # Standard VRoid expressions have no NoseSneer destination. Remove
+        # controls left over from an ARKit build instead of showing dead UI.
+        for side in ("L", "R"):
+            name = "NoseSneer_" + side
+            ctrl = _control_node(name)
+            zero = ctrl + "_ZERO"
+            dst = ANIM_NODE + "." + name + "_Y"
+            old_source = cmds.connectionInfo(dst, sourceFromDestination=True)
+            if old_source:
+                cmds.disconnectAttr(old_source, dst)
+            cmds.setAttr(dst, 0.0)
+            if cmds.objExists(zero) and not cmds.referenceQuery(zero, isNodeReferenced=True):
+                cmds.delete(zero)
     controls = []
     for name, (x, y) in CONTROL_LAYOUT.items():
+        if vroid and name.startswith("NoseSneer"):
+            continue
         ctrl = _control_node(name)
         zero = ctrl + "_ZERO"
+        travel_x = _control_travel(name, "X")
+        travel_y = _control_travel(name, "Y")
         if not cmds.objExists(ctrl):
             ctrl = cmds.circle(name=ctrl, normal=(0, 0, 1), radius=.28, sections=16)[0]
             zero = cmds.group(ctrl, name=zero)
@@ -451,40 +652,49 @@ def create_animator_rig(head_controller=None, follow_head=False):
             cmds.setAttr(ctrl + ".overrideColor", 17 if "_L" in name else (13 if "_R" in name else 14))
             for attr in ("tz", "rx", "ry", "rz", "sx", "sy", "sz", "v"):
                 cmds.setAttr(ctrl + "." + attr, lock=True, keyable=False, channelBox=False)
-            cmds.transformLimits(ctrl, tx=(-1, 1), etx=(1, 1), ty=(-1, 1), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(-travel_x, travel_x), etx=(1, 1),
+                                 ty=(-travel_y, travel_y), ety=(1, 1))
+        # Re-apply compact travel limits when upgrading an existing rig.
+        cmds.transformLimits(ctrl, tx=(-travel_x, travel_x), etx=(1, 1),
+                             ty=(-travel_y, travel_y), ety=(1, 1))
+        if name in ("Squint_L", "Squint_R") and not vroid:
+            # Standard ARKit keeps the original X -> cheekSquint behavior.
+            cmds.setAttr(ctrl + ".translateX", lock=False)
+            cmds.setAttr(ctrl + ".translateX", channelBox=False)
+            cmds.setAttr(ctrl + ".translateX", keyable=True)
         if name.startswith("BrowDown"):
             # BrowDown is a single-axis pull-down control: Y 0..-1 only.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-1, 0), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-travel_y, 0), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name == "BrowInner" or name.startswith("BrowOuter"):
             # BrowInner/BrowOuter only move upward from the neutral pose.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, 1), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name.startswith("Cheek"):
             # Cheek uses positive Y only.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, 1), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name.startswith("NoseSneer"):
             # NoseSneer uses positive Y only.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, 1), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name.startswith("Blink"):
             # Blink is pulled downward: neutral at 0, fully closed at -1.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-1, 0), ety=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-travel_y, 0), ety=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name.startswith("EyeWide"):
             # EyeWide is a single-axis upward control: Y 0..1 only.
-            cmds.transformLimits(ctrl, ty=(0, 1), ety=(1, 1))
+            cmds.transformLimits(ctrl, ty=(0, travel_y), ety=(1, 1))
         elif name in ("UpperLip", "LowerLip"):
             # Lip roll is an explicit 0..1 custom channel, not X movement.
             roll_attr = "mouthRollUpper" if name == "UpperLip" else "mouthRollLower"
@@ -496,14 +706,15 @@ def create_animator_rig(head_controller=None, follow_head=False):
             cmds.cutKey(ctrl + ".translateX", clear=True)
             cmds.setAttr(ctrl + ".translateX", 0)
             if name == "UpperLip":
-                cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, 1), ety=(1, 1))
+                cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
             else:
                 cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
         elif name == "Jaw":
             # Jaw opens only downward. Positive Y has no ARKit mapping.
-            cmds.transformLimits(ctrl, tx=(-1, 1), etx=(1, 1), ty=(-1, 0), ety=(1, 1))
-        for axis in UNUSED_CONTROL_AXES.get(name, ()):
+            cmds.transformLimits(ctrl, tx=(-travel_x, travel_x), etx=(1, 1),
+                                 ty=(-travel_y, 0), ety=(1, 1))
+        for axis in _unused_control_axes(name, vroid):
             plug = ctrl + ".translate" + axis
             cmds.setAttr(plug, lock=False)
             cmds.cutKey(plug, clear=True)
@@ -517,20 +728,32 @@ def create_animator_rig(head_controller=None, follow_head=False):
         cmds.setAttr(zero + ".translateY", y)
         # Keep every control ZERO group on the same facial-picker plane.
         cmds.setAttr(zero + ".translateZ", 0.0)
+        # Channel Box values stay normalized, but viewport travel is compact.
+        cmds.setAttr(zero + ".scaleX", CONTROL_WORLD_TRAVEL)
+        cmds.setAttr(zero + ".scaleY", CONTROL_WORLD_TRAVEL)
         _style_control_curve(ctrl, name)
         for axis in "XY":
-            src, dst = _control_driver_plug(name, axis), ANIM_NODE + "." + name + "_" + axis
+            dst = ANIM_NODE + "." + name + "_" + axis
             if ((name.startswith(("Brow", "Cheek", "NoseSneer", "Blink")) and axis == "X")
-                    or axis in UNUSED_CONTROL_AXES.get(name, ())):
-                if cmds.isConnected(src, dst):
-                    cmds.disconnectAttr(src, dst)
+                    or axis in _unused_control_axes(name, vroid)):
+                old_source = cmds.connectionInfo(dst, sourceFromDestination=True)
+                if old_source:
+                    cmds.disconnectAttr(old_source, dst)
+                cmds.setAttr(dst, 0.0)
                 continue
+            src = _normalized_control_source(name, axis, dst)
             old_translate_src = ctrl + ".translate" + axis
             if src != old_translate_src and cmds.isConnected(old_translate_src, dst):
                 cmds.disconnectAttr(old_translate_src, dst)
             if not cmds.isConnected(src, dst):
                 cmds.connectAttr(src, dst, force=True)
         controls.append(ctrl)
+    emotion_zero = _with_namespace("ARKit_CTRL_Emotion_ZERO")
+    if vroid:
+        controls.append(_create_vroid_emotion_control())
+    elif (cmds.objExists(emotion_zero)
+          and not cmds.referenceQuery(emotion_zero, isNodeReferenced=True)):
+        cmds.delete(emotion_zero)
     if head_controller:
         position_rig_next_to_head(head_controller)
         create_head_follow_switch(head_controller, follow_head)
@@ -544,6 +767,10 @@ def _style_control_curve(ctrl, name):
         try: cmds.delete(shape)
         except RuntimeError: pass
     sx, sy = CONTROL_SCALE.get(name, (.42, .30))
+    # ZERO scales visible translation to 40%; enlarge local CV dimensions so
+    # the resting controller silhouette keeps its original readable size.
+    sx /= CONTROL_WORLD_TRAVEL
+    sy /= CONTROL_WORLD_TRAVEL
     if name.startswith("EyeAim"):
         # Diamond boundary makes the two-axis nature immediately readable.
         points = [(0, sy*1.35, 0), (sx*1.35, 0, 0), (0, -sy*1.35, 0),
@@ -601,9 +828,9 @@ def enable_safe_viewport_evaluation():
     return {"evaluationMode": cmds.evaluationManager(query=True, mode=True)}
 
 
-def create_face_guide():
+def create_face_guide(vroid=None):
     """Create a non-rendering, template face silhouette behind the controls."""
-    create_animator_rig()
+    create_animator_rig(vroid=vroid)
     guide = "ARKit_FaceGuide_GRP"
     if cmds.objExists(guide): cmds.delete(guide)
     guide = cmds.group(empty=True, name=guide, parent=RIG_GROUP)
@@ -635,19 +862,66 @@ def _delete_network_nodes():
     # Maya's cmds.ls multi-type filtering can ignore name patterns in some builds.
     # Filter explicitly so ARKit_DATA/FINAL/ANIMATOR nodes can never be removed.
     allowed_types = {"multiplyDivide", "condition", "plusMinusAverage", "clamp"}
-    prefixes = ("ARKit_MAP_", "ARKit_SUM_", "ARKit_CLAMP_")
-    nodes = [node for node in (cmds.ls("ARKit_*") or [])
-             if node.startswith(prefixes) and cmds.nodeType(node) in allowed_types]
+    prefixes = ("ARKit_MAP_", "ARKit_SUM_", "ARKit_CLAMP_", "ARKit_VROID_")
+    nodes = [node for node in (cmds.ls() or [])
+             if node.rsplit(":", 1)[-1].startswith(prefixes)
+             and cmds.nodeType(node) in allowed_types
+             and ((":" not in node and not ACTIVE_NAMESPACE)
+                  or node.rsplit(":", 1)[0] == ACTIVE_NAMESPACE)]
     if nodes: cmds.delete(nodes)
 
 
-def build_mapping(blendshape=None, ensure_rig=True):
+def build_vroid_mapping():
+    """Convert FINAL_ARKIT_52 values into standard VRoid Fcl_ outputs."""
+    output = _ensure_network(VROID_NODE)
+    connected = {}
+    for target, sources in VROID_MAPPING.items():
+        target_plug = _ensure_attr(output, target, hidden=True, minimum=0.0, maximum=1.0)
+        summ = cmds.createNode("plusMinusAverage",
+                               name=_with_namespace("ARKit_VROID_SUM_" + _safe(target)))
+        cmds.setAttr(summ + ".operation", 1)
+        for index, (channel, weight) in enumerate(sources):
+            source = FINAL_NODE + "." + channel
+            if weight == 1.0:
+                cmds.connectAttr(source, "%s.input1D[%d]" % (summ, index))
+            else:
+                mult = cmds.createNode(
+                    "multiplyDivide",
+                    name=_with_namespace("ARKit_VROID_MULT_%s_%s" % (_safe(target), index)),
+                )
+                cmds.connectAttr(source, mult + ".input1X")
+                cmds.setAttr(mult + ".input2X", weight)
+                cmds.connectAttr(mult + ".outputX", "%s.input1D[%d]" % (summ, index))
+        clamp = cmds.createNode("clamp",
+                                name=_with_namespace("ARKit_VROID_CLAMP_" + _safe(target)))
+        cmds.setAttr(clamp + ".minR", 0.0)
+        cmds.setAttr(clamp + ".maxR", 1.0)
+        cmds.connectAttr(summ + ".output1D", clamp + ".inputR")
+        cmds.connectAttr(clamp + ".outputR", target_plug, force=True)
+        connected[target] = [channel for channel, _weight in sources]
+    emotion_ctrl = _with_namespace("ARKit_CTRL_Emotion")
+    if cmds.objExists(emotion_ctrl):
+        for attr, target in VROID_EMOTION_CHANNELS:
+            target_plug = _ensure_attr(output, target, hidden=True,
+                                       minimum=0.0, maximum=1.0)
+            cmds.connectAttr(emotion_ctrl + "." + attr, target_plug, force=True)
+            connected[target] = [emotion_ctrl + "." + attr]
+    _hide_from_history(output)
+    return connected
+
+
+def build_mapping(blendshape=None, ensure_rig=True, vroid=None):
+    if vroid is None:
+        vroid = vroid_mode_enabled()
     if ensure_rig:
-        create_animator_rig()
+        create_animator_rig(vroid=vroid)
     # Re-assert dynamic attributes here as well. Maya can expose a freshly
     # created network node before all of its dynamic attributes are visible to
     # the next operation in some commandPort/evaluation states.
     _validate_data_nodes()
+    # Remove outputs from the previous mode before rebuilding/switching.
+    disconnect_all_blendshapes()
+    _set_output_mode(vroid)
     _delete_network_nodes()
     eye_mode = eye_rig_settings().get("mode", "BlendShape")
     contributions = {c: [] for c in ARKIT_52}
@@ -679,24 +953,29 @@ def build_mapping(blendshape=None, ensure_rig=True):
         cmds.setAttr(clamp + ".minR", 0); cmds.setAttr(clamp + ".maxR", 1)
         cmds.connectAttr(summ + ".output1D", clamp + ".inputR")
         cmds.connectAttr(clamp + ".outputR", FINAL_NODE + "." + channel, force=True)
+    vroid_mapping = build_vroid_mapping() if vroid else {}
     connections = connect_all_blendshapes()
     hide_arkit_history()
     diagnostics = mapping_diagnostics(blendshape)
     diagnostics["connectedBlendShapes"] = connections
     diagnostics["connectedNodes"] = len(connections)
     diagnostics["connectedChannels"] = sum(len(aliases) for aliases in connections.values())
+    diagnostics["outputMode"] = "VRoid" if vroid else "ARKit"
+    diagnostics["vroidMappedChannels"] = sorted(vroid_mapping)
     return diagnostics
 
 
 def hide_arkit_history():
     """Hide generated DG helpers from Channel Box input/output traversal."""
     hidden = 0
-    prefixes = ("ARKit_MAP_", "ARKit_SUM_", "ARKit_CLAMP_", "ARKit_EYE_")
+    prefixes = ("ARKit_MAP_", "ARKit_SUM_", "ARKit_CLAMP_", "ARKit_EYE_", "ARKit_VROID_")
     for node in cmds.ls("ARKit_*") or []:
         if node in (DATA_NODE, ANIM_NODE) or node.startswith(prefixes):
             _hide_from_history(node); hidden += 1
     if cmds.objExists(FINAL_NODE):
         _hide_from_history(FINAL_NODE); hidden += 1
+    if cmds.objExists(VROID_NODE):
+        _hide_from_history(VROID_NODE); hidden += 1
     for node in cmds.ls(type="unitConversion") or []:
         history = cmds.listHistory(node, pruneDagObjects=True) or []
         if any(item.startswith("ARKit_EYE_") for item in history):
@@ -737,12 +1016,42 @@ def find_arkit_blendshapes():
     return sorted(found, key=lambda x: x[1], reverse=True)
 
 
+def find_vroid_blendshapes():
+    found = []
+    wanted = {_normalized(channel) for channel in VROID_MAPPING}
+    wanted.update(_normalized(target) for _attr, target in VROID_EMOTION_CHANNELS)
+    for node in cmds.ls(type="blendShape") or []:
+        leaf = node.rsplit("|", 1)[-1]
+        node_namespace = leaf.rsplit(":", 1)[0] if ":" in leaf else ""
+        if node_namespace != ACTIVE_NAMESPACE:
+            continue
+        aliases = blendshape_aliases(node)
+        count = sum(1 for alias in aliases
+                    if any(_normalized(alias).endswith(channel) for channel in wanted))
+        if count:
+            found.append((node, count))
+    return sorted(found, key=lambda item: item[1], reverse=True)
+
+
 def _channel_alias_map(node):
     aliases = blendshape_aliases(node)
     result = {}
     for channel in ARKIT_52:
         matches = [a for a in aliases if _normalized(a).endswith(_normalized(channel))]
         if matches: result[channel] = matches[0]
+    return result
+
+
+def _vroid_alias_map(node):
+    aliases = blendshape_aliases(node)
+    result = {}
+    channels = list(VROID_MAPPING)
+    channels.extend(target for _attr, target in VROID_EMOTION_CHANNELS)
+    for channel in channels:
+        matches = [alias for alias in aliases
+                   if _normalized(alias).endswith(_normalized(channel))]
+        if matches:
+            result[channel] = matches[0]
     return result
 
 
@@ -756,10 +1065,18 @@ def connect_blendshape(node):
 
 
 def connect_all_blendshapes():
-    """Connect every matching ARKit channel on every blendShape in the scene."""
+    """Connect every matching channel using the rig's stored output mode."""
     connected = {}
-    for node, _count in find_arkit_blendshapes():
-        aliases = connect_blendshape(node)
+    vroid = vroid_mode_enabled()
+    candidates = find_vroid_blendshapes() if vroid else find_arkit_blendshapes()
+    for node, _count in candidates:
+        if vroid:
+            aliases = _vroid_alias_map(node)
+            for channel, alias in aliases.items():
+                cmds.connectAttr(VROID_NODE + "." + channel,
+                                 node + "." + alias, force=True)
+        else:
+            aliases = connect_blendshape(node)
         if aliases:
             connected[node] = sorted(aliases)
     return connected
@@ -775,13 +1092,16 @@ def disconnect_blendshape(node):
 
 def disconnect_all_blendshapes():
     disconnected = {}
-    for node, _count in find_arkit_blendshapes():
-        aliases = _channel_alias_map(node)
+    candidates = list({node: count for node, count in
+                       (find_arkit_blendshapes() + find_vroid_blendshapes())}.items())
+    for node, _count in candidates:
+        aliases = dict(_channel_alias_map(node))
+        aliases.update(_vroid_alias_map(node))
         count = 0
         for channel, alias in aliases.items():
             dst = node + "." + alias
             src = cmds.connectionInfo(dst, sourceFromDestination=True)
-            if src and src.startswith(FINAL_NODE + "."):
+            if src and (src.startswith(FINAL_NODE + ".") or src.startswith(VROID_NODE + ".")):
                 cmds.disconnectAttr(src, dst)
                 count += 1
         if count:
@@ -918,12 +1238,38 @@ def ffmpeg_folder():
     return cmds.optionVar(query=FFMPEG_OPTIONVAR) if cmds.optionVar(exists=FFMPEG_OPTIONVAR) else ""
 
 
+def _resolve_ffmpeg_folder(path):
+    """Return the actual bin folder from common FFmpeg extraction layouts."""
+    path = os.path.abspath(os.path.expandvars(os.path.expanduser((path or "").strip().strip('"'))))
+    if os.path.isfile(path):
+        path = os.path.dirname(path)
+    candidates = [path, os.path.join(path, "bin")]
+    if os.path.isdir(path):
+        try:
+            for child in sorted(os.listdir(path)):
+                child_path = os.path.join(path, child)
+                if os.path.isdir(child_path):
+                    candidates.extend((child_path, os.path.join(child_path, "bin")))
+        except OSError:
+            pass
+    for candidate in candidates:
+        if os.path.isfile(os.path.join(candidate, "ffmpeg.exe")):
+            return os.path.normpath(candidate)
+    return ""
+
+
 def set_ffmpeg_folder(folder):
-    folder = os.path.normpath(folder or "")
-    if folder and not os.path.isfile(os.path.join(folder, "ffmpeg.exe")):
-        raise RuntimeError("ffmpeg.exe was not found in the selected folder.")
-    cmds.optionVar(stringValue=(FFMPEG_OPTIONVAR, folder))
-    return folder
+    if not (folder or "").strip():
+        cmds.optionVar(stringValue=(FFMPEG_OPTIONVAR, ""))
+        return ""
+    resolved = _resolve_ffmpeg_folder(folder)
+    if not resolved:
+        raise RuntimeError(
+            "ffmpeg.exe was not found. Select the FFmpeg folder, its bin folder, "
+            "or ffmpeg.exe itself."
+        )
+    cmds.optionVar(stringValue=(FFMPEG_OPTIONVAR, resolved))
+    return resolved
 
 
 def _ffmpeg_executable(name="ffmpeg"):
@@ -1072,7 +1418,9 @@ def build_eye_joint_mapping(settings=None):
             add = cmds.createNode("addDoubleLinear", name="ARKit_EYE_%s_%s_NEUTRAL" % (side, label))
             cmds.connectAttr(_control_node("EyeAim_" + side) + ".translate" + control_axis,
                              mult + ".input1")
-            cmds.setAttr(mult + ".input2", maximum * (-1.0 if invert else 1.0))
+            travel = _control_travel("EyeAim_" + side, control_axis)
+            cmds.setAttr(mult + ".input2",
+                         (maximum / travel) * (-1.0 if invert else 1.0))
             cmds.connectAttr(mult + ".output", add + ".input1")
             cmds.setAttr(add + ".input2", float(neutral["XYZ".index(rotate_axis)]))
             cmds.connectAttr(add + ".output", destination, force=True)
@@ -1080,10 +1428,48 @@ def build_eye_joint_mapping(settings=None):
     return {"connectedEyeJoints": connected}
 
 
-def _delete_eye_driver_nodes():
-    """Delete prior eye driver nodes and Maya-created conversion helpers."""
-    drivers = [node for node in (cmds.ls("ARKit_EYE_*") or [])
-               if cmds.nodeType(node) in ("multDoubleLinear", "addDoubleLinear")]
+def _eye_source_is_ours(source_plug, visited=None):
+    """Trace through conversion helpers to identify an ARkitForAnimators eye driver."""
+    if not source_plug:
+        return False
+    node = source_plug.split(".", 1)[0]
+    leaf = node.rsplit(":", 1)[-1]
+    if leaf.startswith("ARKit_EYE_"):
+        return True
+    visited = visited or set()
+    if node in visited or not cmds.objExists(node):
+        return False
+    visited.add(node)
+    upstream = cmds.listConnections(node, source=True, destination=False, plugs=True) or []
+    return any(_eye_source_is_ours(plug, visited) for plug in upstream)
+
+
+def _delete_eye_driver_nodes(settings=None):
+    """Remove every old eye-axis driver and restore unused axes to neutral."""
+    settings = settings or eye_rig_settings()
+    disconnected = []
+    for side, joint_key, neutral_key in (
+            ("Left", "leftJoint", "neutralLeft"),
+            ("Right", "rightJoint", "neutralRight")):
+        joint = settings.get(joint_key, "")
+        if not joint or not cmds.objExists(joint):
+            continue
+        neutral = settings.get(neutral_key, [0.0, 0.0, 0.0])
+        for index, axis in enumerate("XYZ"):
+            destination = joint + ".rotate" + axis
+            incoming = cmds.connectionInfo(destination, sourceFromDestination=True)
+            if incoming and _eye_source_is_ours(incoming):
+                cmds.disconnectAttr(incoming, destination)
+                disconnected.append(destination)
+            if destination in disconnected and cmds.getAttr(destination, settable=True):
+                cmds.setAttr(destination, float(neutral[index]))
+
+    drivers = []
+    for node_type in ("multDoubleLinear", "addDoubleLinear"):
+        for node in cmds.ls(type=node_type) or []:
+            leaf = node.rsplit(":", 1)[-1]
+            if leaf.startswith("ARKit_EYE_"):
+                drivers.append(node)
     helpers = []
     for node in drivers:
         helpers.extend(cmds.listConnections(node, source=False, destination=True,
@@ -1091,6 +1477,7 @@ def _delete_eye_driver_nodes():
     doomed = list(dict.fromkeys(drivers + helpers))
     if doomed:
         cmds.delete(doomed)
+    return {"disconnectedAxes": disconnected, "deletedNodes": doomed}
 
 
 def repair_arkit_scene():
@@ -1283,6 +1670,7 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
                 candidates.append(value if side == "pos" else -value)
             if candidates:
                 value = max(candidates, key=lambda candidate: abs(candidate))
+                value *= _control_travel(control, axis)
                 cmds.setKeyframe(plug, time=frame, value=value)
     timeline_end = max(base, frame)
     cmds.playbackOptions(minTime=base, maxTime=timeline_end,
@@ -1412,18 +1800,174 @@ def zero_animator_correction():
     return {"resetChannels": len(reset), "skippedLockedChannels": len(skipped)}
 
 
+def _timeline_frames():
+    """Return one-sample-per-frame times across the current playback range."""
+    start = float(cmds.playbackOptions(query=True, minTime=True))
+    end = float(cmds.playbackOptions(query=True, maxTime=True))
+    frames = []
+    value = start
+    while value <= end + 1e-6:
+        frames.append(round(value, 6))
+        value += 1.0
+    if not frames or abs(frames[-1] - end) > 1e-6:
+        frames.append(end)
+    return start, end, frames
+
+
+def bake_connected_facial_outputs():
+    """Bake tool-driven blendShapes and eye rotations over the timeline."""
+    start, end, frames = _timeline_frames()
+    blendshape_plugs = []
+    for node in cmds.ls(type="blendShape") or []:
+        leaf = node.rsplit("|", 1)[-1]
+        node_namespace = leaf.rsplit(":", 1)[0] if ":" in leaf else ""
+        if node_namespace != ACTIVE_NAMESPACE:
+            continue
+        for alias in blendshape_aliases(node):
+            plug = node + "." + alias
+            source = cmds.connectionInfo(plug, sourceFromDestination=True)
+            if source and (source.startswith(FINAL_NODE + ".")
+                           or source.startswith(VROID_NODE + ".")):
+                blendshape_plugs.append(plug)
+
+    eye_plugs = []
+    settings = eye_rig_settings()
+    for key in ("leftJoint", "rightJoint"):
+        joint = settings.get(key, "")
+        if not joint or not cmds.objExists(joint):
+            continue
+        for axis in "XYZ":
+            plug = joint + ".rotate" + axis
+            source = cmds.connectionInfo(plug, sourceFromDestination=True)
+            if source and _eye_source_is_ours(source):
+                eye_plugs.append(plug)
+
+    plugs = blendshape_plugs + eye_plugs
+    if not plugs:
+        raise RuntimeError("No tool-driven BlendShape channels or eye joints were found.")
+
+    current = cmds.currentTime(query=True)
+    auto_key = cmds.autoKeyframe(query=True, state=True)
+    samples = {plug: [] for plug in plugs}
+    cmds.undoInfo(openChunk=True, chunkName="Bake ARkitForAnimators Outputs")
+    try:
+        cmds.autoKeyframe(state=False)
+        cmds.refresh(suspend=True)
+        for frame in frames:
+            cmds.currentTime(frame, edit=True, update=True)
+            for plug in plugs:
+                samples[plug].append(float(cmds.getAttr(plug)))
+        for plug in plugs:
+            source = cmds.connectionInfo(plug, sourceFromDestination=True)
+            if source:
+                cmds.disconnectAttr(source, plug)
+        _delete_eye_driver_nodes()
+        for plug, values in samples.items():
+            for frame, value in zip(frames, values):
+                cmds.setKeyframe(plug, time=frame, value=value)
+        if plugs:
+            cmds.keyTangent(plugs, time=(start, end), inTangentType="auto",
+                            outTangentType="auto")
+    finally:
+        cmds.refresh(suspend=False)
+        cmds.autoKeyframe(state=auto_key)
+        cmds.currentTime(current, edit=True, update=True)
+        cmds.undoInfo(closeChunk=True)
+    return {
+        "start": start, "end": end, "sampleCount": len(frames),
+        "blendShapeChannels": len(blendshape_plugs),
+        "eyeJointChannels": len(eye_plugs),
+        "keysCreated": len(frames) * len(plugs),
+    }
+
+
+def delete_generated_rig():
+    """Delete only nodes generated by ARkitForAnimators for this character."""
+    if (cmds.objExists(RIG_GROUP)
+            and cmds.referenceQuery(RIG_GROUP, isNodeReferenced=True)):
+        raise RuntimeError("A referenced facial rig cannot be deleted from this scene.")
+    disconnected = disconnect_all_blendshapes()
+    eye_result = _delete_eye_driver_nodes()
+    _delete_network_nodes()
+    deleted = []
+    world_ref = _with_namespace("ARKit_FacialControls_WORLD_REF")
+    # PLACEMENT_GROUP is the parent of RIG_GROUP, while WORLD_REF is a
+    # separate hidden constraint target. Both must be removed explicitly.
+    for node in (HEAD_CONSTRAINT, PLACEMENT_GROUP, RIG_GROUP, world_ref,
+                 VROID_NODE, FINAL_NODE, DATA_NODE, ANIM_NODE):
+        if cmds.objExists(node) and not cmds.referenceQuery(node, isNodeReferenced=True):
+            cmds.delete(node)
+            deleted.append(node)
+    return {
+        "deletedNodes": deleted,
+        "disconnectedBlendShapes": disconnected,
+        "eyeDriversRemoved": eye_result,
+    }
+
+
 def mapping_diagnostics(blendshape=None):
     mapped = {item[0] for values in MAPPING.values() for item in values}
     result = {"mappedChannels": sorted(mapped), "unmappedChannels": sorted(set(ARKIT_52) - mapped)}
     if blendshape and cmds.objExists(blendshape):
-        recognized = _channel_alias_map(blendshape)
+        vroid = vroid_mode_enabled()
+        recognized = _vroid_alias_map(blendshape) if vroid else _channel_alias_map(blendshape)
+        expected = (set(VROID_MAPPING) |
+                    {target for _attr, target in VROID_EMOTION_CHANNELS}) if vroid else set(ARKIT_52)
         result.update({"blendShape": blendshape, "recognized": len(recognized),
-                       "missingBlendShapeTargets": sorted(set(ARKIT_52) - set(recognized))})
+                       "outputMode": "VRoid" if vroid else "ARKit",
+                       "missingBlendShapeTargets": sorted(expected - set(recognized))})
     return result
 
 
 def maya_main_window():
     return wrapInstance(int(omui.MQtUtil.mainWindow()), QtWidgets.QWidget)
+
+
+def _close_tool_workspace():
+    """Close the tool from its custom dock-tab close button."""
+    instance = FacialToolWindow.INSTANCE
+    if instance:
+        try:
+            instance.close()
+        except RuntimeError:
+            pass
+    control = "ARkitForAnimatorsWorkspaceControl"
+    if cmds.workspaceControl(control, exists=True):
+        try:
+            cmds.workspaceControl(control, edit=True, close=True)
+        except RuntimeError:
+            pass
+
+
+def _install_dock_tab_close_button():
+    """Place a small X to the left of the Maya dock tab label."""
+    main = maya_main_window()
+    if not main:
+        return False
+    left_side = getattr(QtWidgets.QTabBar, "LeftSide", None)
+    if left_side is None:
+        left_side = QtWidgets.QTabBar.ButtonPosition.LeftSide
+    for tab_bar in main.findChildren(QtWidgets.QTabBar):
+        for index in range(tab_bar.count()):
+            if tab_bar.tabText(index).strip() != "ARkitForAnimators":
+                continue
+            existing = tab_bar.tabButton(index, left_side)
+            if existing and existing.objectName() == "ARkitForAnimatorsTabCloseButton":
+                return True
+            button = QtWidgets.QToolButton(tab_bar)
+            button.setObjectName("ARkitForAnimatorsTabCloseButton")
+            button.setText("×")
+            button.setAutoRaise(True)
+            button.setFixedSize(16, 16)
+            button.setToolTip("Close ARkitForAnimators")
+            button.setStyleSheet(
+                "QToolButton {border:none;color:#b8b8b8;font-weight:bold;padding:0px;}"
+                "QToolButton:hover {color:white;background:#b94242;border-radius:2px;}"
+            )
+            button.clicked.connect(_close_tool_workspace)
+            tab_bar.setTabButton(index, left_side, button)
+            return True
+    return False
 
 
 class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
@@ -1434,6 +1978,10 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.setObjectName("ARkitForAnimators")
         self.setMinimumWidth(430)
         self.resize(560, 900)
+        self._dock_tab_timer = QtCore.QTimer(self)
+        self._dock_tab_timer.setInterval(1000)
+        self._dock_tab_timer.timeout.connect(_install_dock_tab_close_button)
+        self._dock_tab_timer.start()
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         scroll = QtWidgets.QScrollArea(self)
@@ -1468,7 +2016,17 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.character_combo.currentIndexChanged.connect(self.character_changed)
         row = QtWidgets.QHBoxLayout(); root.addLayout(row)
         self.bs_combo = QtWidgets.QComboBox(); row.addWidget(self.bs_combo, 1)
-        refresh = QtWidgets.QPushButton("Find ARKit BlendShape"); refresh.clicked.connect(self.refresh_blendshapes); row.addWidget(refresh)
+        self.vroid_mode = QtWidgets.QCheckBox("VRoid")
+        self.vroid_mode.setToolTip(
+            "Create an ARKit-to-VRoid mapping for standard Fcl_ blendShapes. "
+            "CSV data is still baked as ordinary controller keyframes."
+        )
+        self.vroid_mode.setChecked(vroid_mode_enabled())
+        self.vroid_mode.toggled.connect(self.refresh_blendshapes)
+        row.addWidget(self.vroid_mode)
+        self.find_blendshape_button = QtWidgets.QPushButton("Find BlendShape")
+        self.find_blendshape_button.clicked.connect(self.refresh_blendshapes)
+        row.addWidget(self.find_blendshape_button)
         head_row = QtWidgets.QHBoxLayout(); root.addLayout(head_row)
         head_row.addWidget(QtWidgets.QLabel("Head Controller"))
         self.head_edit = QtWidgets.QLineEdit(); self.head_edit.setPlaceholderText("Select the head control")
@@ -1523,6 +2081,7 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         ffmpeg_row.addWidget(QtWidgets.QLabel("FFmpeg Folder"))
         self.ffmpeg_edit = QtWidgets.QLineEdit(ffmpeg_folder())
         self.ffmpeg_edit.setPlaceholderText("Folder containing ffmpeg.exe and ffprobe.exe")
+        self.ffmpeg_edit.editingFinished.connect(self.save_ffmpeg_path)
         ffmpeg_row.addWidget(self.ffmpeg_edit, 1)
         ffmpeg_browse = QtWidgets.QPushButton("Browse")
         ffmpeg_browse.clicked.connect(self.pick_ffmpeg_folder)
@@ -1563,7 +2122,9 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             grid.setColumnStretch(column, 1)
         util = QtWidgets.QHBoxLayout(); root.addLayout(util)
         for text, callback in (("Zero Corrections", self.zero), ("Disconnect", self.disconnect),
-                               ("Reconnect", self.reconnect), ("Reload CSV", self.reload), ("Diagnostics", self.diagnostics)):
+                               ("Reconnect", self.reconnect), ("Reload CSV", self.reload),
+                               ("Bake", self.bake_outputs), ("Del. Rig", self.delete_rig),
+                               ("Diagnostics", self.diagnostics)):
             b = QtWidgets.QPushButton(text); b.clicked.connect(callback); util.addWidget(b)
         self.status = QtWidgets.QPlainTextEdit(); self.status.setReadOnly(True); self.status.setMaximumHeight(125); root.addWidget(self.status)
         self.refresh_blendshapes()
@@ -1591,6 +2152,9 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.character_changed()
     def character_changed(self, _index=None):
         namespace = self.activate_character()
+        self.vroid_mode.blockSignals(True)
+        self.vroid_mode.setChecked(vroid_mode_enabled())
+        self.vroid_mode.blockSignals(False)
         update_follow_switch_position()
         switch_plug = _with_namespace("ARKit_CTRL_FollowHead") + ".followHead"
         self.follow_head.blockSignals(True)
@@ -1608,13 +2172,18 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.load_eye_setup()
         self.log("Active character: " + (namespace or "<Root>"))
     def selected_bs(self): return self.bs_combo.currentText().split("  [")[0] if self.bs_combo.currentText() else None
-    def refresh_blendshapes(self):
+    def refresh_blendshapes(self, _checked=None):
         self.activate_character()
         self.bs_combo.clear()
-        for node, count in find_arkit_blendshapes(): self.bs_combo.addItem("%s  [%d/52]" % (node, count))
+        vroid = self.vroid_mode.isChecked()
+        found = find_vroid_blendshapes() if vroid else find_arkit_blendshapes()
+        total = (len(VROID_MAPPING) + len(VROID_EMOTION_CHANNELS)) if vroid else len(ARKIT_52)
+        for node, count in found:
+            self.bs_combo.addItem("%s  [%d/%d]" % (node, count, total))
         self.log(
-            "Found %d ARKit-compatible blendShape node(s).\n"
-            "All matching nodes will be connected automatically." % self.bs_combo.count()
+            "Found %d %s-compatible blendShape node(s).\n"
+            "All matching nodes will be connected automatically."
+            % (self.bs_combo.count(), "VRoid" if vroid else "ARKit")
         )
     def use_selected_head(self):
         selected = cmds.ls(selection=True, long=True) or []
@@ -1632,6 +2201,18 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             probe = os.path.isfile(os.path.join(folder, "ffprobe.exe"))
             self.log("FFmpeg folder saved. ffprobe: " + ("found" if probe else "not found"))
         except RuntimeError as error:
+            self.log(str(error))
+    def save_ffmpeg_path(self):
+        try:
+            folder = set_ffmpeg_folder(self.ffmpeg_edit.text())
+            self.ffmpeg_edit.setText(folder)
+            probe = bool(folder and os.path.isfile(os.path.join(folder, "ffprobe.exe")))
+            self.log(
+                "FFmpeg folder saved: %s\nffprobe: %s"
+                % (folder or "<Not configured>", "found" if probe else "not found")
+            )
+        except RuntimeError as error:
+            self.ffmpeg_edit.setText(ffmpeg_folder())
             self.log(str(error))
     def use_selected_eye_joint(self, side):
         selected = cmds.ls(selection=True, long=True, type="joint") or []
@@ -1700,10 +2281,14 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.log("Referenced character rigs are read-only. Select the character and use Import CSV.")
             return
         head = self.head_edit.text().strip()
-        controls = create_animator_rig(head or None, self.follow_head.isChecked()); create_face_guide()
+        vroid = self.vroid_mode.isChecked()
+        controls = create_animator_rig(
+            head or None, self.follow_head.isChecked(), vroid=vroid)
+        create_face_guide(vroid=vroid)
         self.refresh_blendshapes()
         blendshape = self.selected_bs()
-        diagnostics = build_mapping(blendshape, ensure_rig=False)
+        diagnostics = build_mapping(
+            blendshape, ensure_rig=False, vroid=vroid)
         self.log(
             "Data nodes ready: %s, %s, %s\n"
             "Created/repositioned %d controls with face guide.\n"
@@ -1796,6 +2381,36 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.log("CSV re-baked to controller animation keys.\n%s" % json.dumps(result, indent=2))
         except Exception as error:
             self.log("CSV reload failed:\n%s" % error)
+    def bake_outputs(self):
+        self.activate_character()
+        try:
+            result = bake_connected_facial_outputs()
+            self.log(
+                "Facial outputs baked to BlendShapes and eye joints.\n"
+                "The baked target channels are now disconnected from the live rig.\n%s"
+                % json.dumps(result, indent=2)
+            )
+        except Exception as error:
+            self.log("Bake failed:\n%s" % error)
+    def delete_rig(self):
+        self.activate_character()
+        answer = QtWidgets.QMessageBox.question(
+            self, "Delete ARkitForAnimators Rig",
+            "Delete the selected character's ARkitForAnimators rig?\n"
+            "Controller animation on the rig will also be deleted.",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No,
+        )
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        try:
+            result = delete_generated_rig()
+            self.log("ARkitForAnimators rig deleted.\n%s" %
+                     json.dumps(result, indent=2))
+            self.refresh_characters()
+            self.refresh_blendshapes()
+        except Exception as error:
+            self.log("Delete rig failed:\n%s" % error)
     def diagnostics(self):
         self.activate_character(); self.log(mapping_diagnostics(self.selected_bs()))
 
@@ -1821,5 +2436,9 @@ def show(docked=False):
     )
     if not docked:
         FacialToolWindow.INSTANCE.resize(560, 900)
+    # Maya creates/reparents the dock tab asynchronously. Retry after each
+    # likely layout pass so the close button also appears after manual docking.
+    for delay in (0, 100, 400, 1000):
+        QtCore.QTimer.singleShot(delay, _install_dock_tab_close_button)
     FacialToolWindow.INSTANCE.raise_()
     return FacialToolWindow.INSTANCE

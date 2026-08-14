@@ -1,0 +1,41 @@
+# 변경 내역
+
+## v1.1 — 2026-08-15
+
+### VRoid 지원
+
+- VRoid 체크 옵션과 ARKit→VRoid `Fcl_` BlendShape 리매핑을 추가했습니다.
+- 눈 깜빡임, 눈웃음, 눈 크게 뜨기, 눈썹, A/I/U/O 입 모양, 웃음·슬픔·화남 등의 VRoid 채널을 지원합니다.
+- `Pucker_Funnel` 값 0~1을 `Fcl_MTH_U` 0~0.5 및 `Fcl_MTH_Small` 0~1로 변환합니다.
+- VRoid 모드에서는 사용하지 않는 NoseSneer 컨트롤을 생성하지 않습니다.
+- VRoid 모드에서는 Squint X를 숨기고, 일반 ARKit 모드에서는 기존 cheekSquint 연결을 유지합니다.
+
+### Emotion 컨트롤
+
+- 얼굴 리그 옆에 선택 가능한 `Emotion` 텍스트 컨트롤을 추가했습니다.
+- Joy, Angry, Sorrow, Surprised, Fun 속성을 0~1 범위로 키프레임 애니메이션할 수 있습니다.
+- 속성은 각각 `Fcl_ALL_Joy`, `Fcl_ALL_Angry`, `Fcl_ALL_Sorrow`, `Fcl_ALL_Surprised`, `Fcl_ALL_Fun`에 연결됩니다.
+
+### 애니메이션과 베이크
+
+- 컨트롤러 채널은 정규화된 0~1 또는 -1~0 값을 유지하면서 실제 화면 이동 거리는 축소했습니다.
+- 현재 타임라인 범위에서 연결된 모든 얼굴 BlendShape와 눈 조인트 회전을 직접 키로 만드는 `Bake` 기능을 추가했습니다.
+- Bake 후 대상 채널은 라이브 리그 연결에서 분리되며 Maya Undo를 지원합니다.
+
+### 리그 관리
+
+- 툴이 생성한 리그와 매핑 노드를 제거하는 `Del. Rig` 기능을 추가했습니다.
+- 삭제 시 `ARKit_FacialControls_PLACEMENT_GRP`와 `ARKit_FacialControls_WORLD_REF`도 함께 정리합니다.
+- 레퍼런스 리그는 원본 보호를 위해 삭제하지 않습니다.
+
+### 눈 조인트와 안정성
+
+- 눈 조인트의 Horizontal/Vertical Axis를 변경해 재연결할 때 이전 회전축 연결과 드라이버가 남지 않도록 수정했습니다.
+- CSV 임포트와 Channel Box/뷰포트 선택 시 Maya가 멈추는 문제를 줄이기 위한 평가 및 히스토리 처리를 개선했습니다.
+- FFmpeg 실행 파일의 직접 경로, `bin` 폴더 및 중첩 배포 폴더 탐색을 개선했습니다.
+- 도킹 탭 닫기 버튼, 스크롤 UI, 네임스페이스 및 다중 캐릭터 선택 동작을 개선했습니다.
+
+## v1.0
+
+- ARKit 52 기반 페이셜 컨트롤 리그의 최초 공개 버전입니다.
+- CSV 컨트롤러 키 베이크, FPS 처리, 오디오 임포트, 눈 조인트 출력 및 Head Follow 기능을 포함합니다.
