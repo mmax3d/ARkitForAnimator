@@ -1,5 +1,23 @@
 # 변경 내역
 
+## v1.1.1 — 2026-09-11
+
+### Mesh 직접 임포트
+
+- 기존 `Import CSV Folder` 버튼을 `Import CSV to Ctrl rig`로 변경했습니다.
+- `Import CSV to Mesh` 버튼을 추가했습니다.
+- ARKit CSV를 Maya 현재 FPS의 정수 프레임으로 리샘플링한 뒤 선택한 ARKit
+  BlendShape 채널에 직접 키를 생성합니다.
+- 이 경로는 애니메이터 컨트롤과 ARKit 데이터/최종 출력 노드를 거치지 않습니다.
+- Mesh 직접 임포트에서도 촬영 폴더의 WAV를 불러오거나 MOV에서 WAV를 추출합니다.
+- Maya 2025와 Maya 2026의 DoubleLinear 노드 이름 차이를 자동 처리합니다.
+
+### 호환성과 오디오
+
+- Maya 2025에서는 `multDoubleLinear/addDoubleLinear`, Maya 2026 이상에서는
+  `multDL/addDL`을 자동 사용해 Eye Invert 경고와 잔여 드라이버 문제를 방지합니다.
+- Mesh 직접 임포트 결과에 오디오 노드, WAV 경로 및 추출 여부를 표시합니다.
+
 ## v1.1 — 2026-08-15
 
 ### VRoid 지원

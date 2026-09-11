@@ -1,10 +1,10 @@
-ARkitForAnimators v1.1 설치 방법
+ARkitForAnimators v1.1.1 설치 방법
 
 1. 배포 폴더 전체를 원하는 위치에 복사합니다.
 2. Maya를 실행합니다.
 3. INSTALL_ARkitForAnimators.py 파일을 Maya 뷰포트로 드래그 앤 드롭합니다.
 4. 현재 Custom Shelf에 ARk4Anm 버튼이 생성됩니다.
-5. ARk4Anm 버튼을 클릭하면 ARkitForAnimators v1.1이 실행됩니다.
+5. ARk4Anm 버튼을 클릭하면 ARkitForAnimators v1.1.1이 실행됩니다.
 
 주의
 - INSTALL_ARkitForAnimators.py와 arkit_facial_tool.py는 같은 폴더에 두세요.

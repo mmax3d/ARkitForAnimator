@@ -7,6 +7,7 @@ connected to an existing ARKit blendShape.
 from __future__ import annotations
 
 import csv
+import bisect
 import json
 import os
 import re
@@ -27,7 +28,7 @@ import maya.OpenMayaUI as omui
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 
-__version__ = "1.1"
+__version__ = "1.1.1"
 
 
 ARKIT_52 = (
@@ -297,7 +298,7 @@ def _normalized_control_source(control, axis, destination):
         return raw
     direct_connection = cmds.isConnected(raw, destination)
     if not cmds.objExists(node):
-        node = cmds.createNode("multDoubleLinear", name=node)
+        node = cmds.createNode(_double_linear_node_type("mult"), name=node)
     if direct_connection:
         cmds.disconnectAttr(raw, destination)
         key_count = cmds.keyframe(raw, query=True, keyframeCount=True) or 0
@@ -319,6 +320,21 @@ def _ensure_network(name):
     if not cmds.objExists(created):
         raise RuntimeError("Could not create required ARKit node: " + name)
     return _hide_from_history(created)
+
+
+def _maya_major_version():
+    """Return Maya's release year without depending on API-version encoding."""
+    match = re.search(r"(20[0-9]{2})", str(cmds.about(version=True)))
+    return int(match.group(1)) if match else 2025
+
+
+def _double_linear_node_type(operation):
+    """Use canonical scalar math node names for Maya 2025 and Maya 2026+."""
+    if operation not in ("mult", "add"):
+        raise ValueError("Unsupported double-linear operation: " + operation)
+    if _maya_major_version() >= 2026:
+        return "multDL" if operation == "mult" else "addDL"
+    return "multDoubleLinear" if operation == "mult" else "addDoubleLinear"
 
 
 def _ensure_attr(node, attr, hidden=False, minimum=None, maximum=None):
@@ -1414,8 +1430,10 @@ def build_eye_joint_mapping(settings=None):
                     raise RuntimeError("Eye joint channel already has a rig connection: " + destination)
             if cmds.getAttr(destination, lock=True):
                 raise RuntimeError("Eye joint channel is locked: " + destination)
-            mult = cmds.createNode("multDoubleLinear", name="ARKit_EYE_%s_%s_MULT" % (side, label))
-            add = cmds.createNode("addDoubleLinear", name="ARKit_EYE_%s_%s_NEUTRAL" % (side, label))
+            mult = cmds.createNode(_double_linear_node_type("mult"),
+                                   name="ARKit_EYE_%s_%s_MULT" % (side, label))
+            add = cmds.createNode(_double_linear_node_type("add"),
+                                  name="ARKit_EYE_%s_%s_NEUTRAL" % (side, label))
             cmds.connectAttr(_control_node("EyeAim_" + side) + ".translate" + control_axis,
                              mult + ".input1")
             travel = _control_travel("EyeAim_" + side, control_axis)
@@ -1465,7 +1483,8 @@ def _delete_eye_driver_nodes(settings=None):
                 cmds.setAttr(destination, float(neutral[index]))
 
     drivers = []
-    for node_type in ("multDoubleLinear", "addDoubleLinear"):
+    for node_type in (_double_linear_node_type("mult"),
+                      _double_linear_node_type("add")):
         for node in cmds.ls(type=node_type) or []:
             leaf = node.rsplit(":", 1)[-1]
             if leaf.startswith("ARKit_EYE_"):
@@ -1759,6 +1778,159 @@ def import_capture_folder(folder, start_frame=1.0, source_fps_override=None):
         "timingWorkflow": "capture FPS import -> restore Maya FPS",
     })
     result["audioImport"] = import_capture_audio(folder, selection["path"], start)
+    return result
+
+
+def _mesh_source_samples(rows, source_fps):
+    """Return normalized source seconds for each CSV row."""
+    frame_headers = [header for header in rows[0]
+                     if _normalized(header) in ("frame", "framenumber")]
+    timestamp_headers = [header for header in rows[0] if _normalized(header) in
+                         ("timestamp", "time", "timeseconds", "seconds")]
+    samples = []
+    first_frame = None
+    first_timestamp = None
+    for row_index, row in enumerate(rows):
+        seconds = float(row_index) / source_fps
+        if timestamp_headers:
+            try:
+                timestamp = float(row[timestamp_headers[0]])
+                if first_timestamp is None:
+                    first_timestamp = timestamp
+                seconds = timestamp - first_timestamp
+            except (TypeError, ValueError):
+                pass
+        elif frame_headers:
+            try:
+                frame = float(row[frame_headers[0]])
+                if first_frame is None:
+                    first_frame = frame
+                seconds = (frame - first_frame) / source_fps
+            except (TypeError, ValueError):
+                pass
+        samples.append(max(0.0, seconds))
+    return samples
+
+
+def _linear_sample(times, values, sample_time):
+    if sample_time <= times[0]:
+        return values[0]
+    if sample_time >= times[-1]:
+        return values[-1]
+    right = bisect.bisect_right(times, sample_time)
+    left = right - 1
+    span = times[right] - times[left]
+    if span <= 0.0:
+        return values[left]
+    ratio = (sample_time - times[left]) / span
+    return values[left] + ((values[right] - values[left]) * ratio)
+
+
+def import_csv_to_mesh(path, blendshape, start_frame=1.0, source_fps=60.0):
+    """Resample ARKit CSV to Maya FPS and key blendShape channels directly."""
+    cmds.play(state=False)
+    if not blendshape or not cmds.objExists(blendshape) or cmds.nodeType(blendshape) != "blendShape":
+        raise RuntimeError("Choose a valid ARKit BlendShape before importing to Mesh.")
+    source_fps = float(source_fps)
+    if source_fps <= 0.0:
+        raise RuntimeError("Source FPS must be greater than zero.")
+    if not os.path.isfile(path):
+        raise RuntimeError("CSV file not found: " + path)
+    with open(path, "r", encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        raise RuntimeError("CSV has no data rows.")
+    channel_headers = {header: _header_channel(header) for header in rows[0]
+                       if _header_channel(header)}
+    if not channel_headers:
+        raise RuntimeError("No ARKit 52 columns were found in the CSV header.")
+    aliases = _channel_alias_map(blendshape)
+    available = {channel: header for header, channel in channel_headers.items()
+                 if channel in aliases}
+    if not available:
+        raise RuntimeError(
+            "The selected BlendShape has no ARKit 52 aliases. "
+            "Import CSV to Mesh requires an ARKit-compatible BlendShape node."
+        )
+
+    source_times = _mesh_source_samples(rows, source_fps)
+    target_fps = _maya_fps()
+    # Count samples rather than only first-to-last intervals: 60 rows at 60fps
+    # represent one second and therefore become 30 integer-frame keys at 30fps.
+    if len(source_times) > 1:
+        last_step = max(1.0 / source_fps, source_times[-1] - source_times[-2])
+    else:
+        last_step = 1.0 / source_fps
+    duration_seconds = source_times[-1] + last_step
+    target_count = max(1, int(round(duration_seconds * target_fps)))
+    target_frames = [float(start_frame) + index for index in range(target_count)]
+    target_seconds = [index / target_fps for index in range(target_count)]
+    disconnected = []
+
+    cmds.undoInfo(openChunk=True, chunkName="Import ARKit CSV to Mesh")
+    try:
+        for channel, header in available.items():
+            alias = aliases[channel]
+            destination = "%s.%s" % (blendshape, alias)
+            incoming = cmds.listConnections(destination, source=True,
+                                            destination=False, plugs=True) or []
+            for source in incoming:
+                if cmds.isConnected(source, destination):
+                    cmds.disconnectAttr(source, destination)
+                    disconnected.append(destination)
+            values = []
+            for row in rows:
+                try:
+                    values.append(max(0.0, min(1.0, float(row[header]))))
+                except (TypeError, ValueError):
+                    values.append(values[-1] if values else 0.0)
+            cmds.cutKey(blendshape, attribute=alias, clear=True)
+            for frame, seconds in zip(target_frames, target_seconds):
+                value = _linear_sample(source_times, values, seconds)
+                cmds.setKeyframe(blendshape, attribute=alias, time=frame, value=value)
+            cmds.keyTangent(blendshape, attribute=alias, edit=True,
+                            inTangentType="linear", outTangentType="linear")
+        timeline_end = target_frames[-1]
+        cmds.playbackOptions(minTime=start_frame, maxTime=timeline_end,
+                             animationStartTime=start_frame, animationEndTime=timeline_end)
+        cmds.currentTime(start_frame, edit=True, update=False)
+    finally:
+        cmds.undoInfo(closeChunk=True)
+    return {
+        "mode": "Mesh direct",
+        "selectedCsv": os.path.normpath(path),
+        "blendShape": blendshape,
+        "sourceRows": len(rows),
+        "sourceFps": source_fps,
+        "mayaFps": target_fps,
+        "channels": len(available),
+        "keysPerChannel": target_count,
+        "start": target_frames[0],
+        "end": target_frames[-1],
+        "durationSeconds": duration_seconds,
+        "disconnectedInputs": len(set(disconnected)),
+        "missingBlendShapeTargets": sorted(set(channel_headers.values()) - set(available)),
+    }
+
+
+def import_capture_folder_to_mesh(folder, blendshape, start_frame=1.0,
+                                  source_fps_override=None):
+    """Find the raw capture CSV, detect FPS, and bake it directly to a mesh."""
+    selection = find_capture_csv(folder)
+    source_fps = (float(source_fps_override) if source_fps_override is not None
+                  else selection.get("sourceFps"))
+    if source_fps is None:
+        raise RuntimeError("CAPTURE_FPS_INPUT_REQUIRED")
+    result = import_csv_to_mesh(selection["path"], blendshape,
+                                start_frame=start_frame, source_fps=source_fps)
+    result.update({
+        "captureFolder": os.path.normpath(folder),
+        "folderCsvCandidates": selection["candidateCount"],
+        "sourceFpsDetectedFrom": ("Manual user input" if source_fps_override is not None
+                                  else selection["sourceFpsDetectedFrom"]),
+    })
+    result["audioImport"] = import_capture_audio(
+        folder, selection["path"], result["start"])
     return result
 
 
@@ -2088,7 +2260,8 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         ffmpeg_row.addWidget(ffmpeg_browse)
         buttons = [("Create Animator Rig", self.make_rig),
                    ("Select / Move Facial Rig", self.select_rig),
-                   ("Import CSV Folder", self.pick_csv)]
+                   ("Import CSV to Ctrl rig", self.pick_csv),
+                   ("Import CSV to Mesh", self.pick_csv_to_mesh)]
         for text, callback in buttons:
             button = QtWidgets.QPushButton(text); button.clicked.connect(callback); root.addWidget(button)
         picker = QtWidgets.QGroupBox("Facial Picker — click to select Maya control")
@@ -2355,6 +2528,46 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 self.log("CSV baked to controller animation keys.\n%s" % json.dumps(result, indent=2))
             except Exception as error:
                 self.log("CSV import failed:\n%s" % error)
+    def pick_csv_to_mesh(self):
+        self.activate_character()
+        blendshape = self.selected_bs()
+        if not blendshape:
+            self.log("Find and choose an ARKit BlendShape before importing to Mesh.")
+            return
+        paths = cmds.fileDialog2(fileMode=3, caption="Select iPhone Facial Capture Folder")
+        if not paths:
+            return
+        try:
+            if self.ffmpeg_edit.text().strip():
+                set_ffmpeg_folder(self.ffmpeg_edit.text().strip())
+            capture = find_capture_csv(paths[0])
+            source_fps_override = None
+            if capture.get("sourceFps") is None:
+                value, accepted = QtWidgets.QInputDialog.getDouble(
+                    self, "Source FPS Required",
+                    "Capture FPS could not be detected.\nEnter the source recording FPS:",
+                    60.0, 1.0, 240.0, 3,
+                )
+                if not accepted:
+                    self.log("Mesh import cancelled. No connections or keys were changed.")
+                    return
+                source_fps_override = value
+            self.log("Resampling CSV to Maya FPS and keying Mesh... Please wait.")
+            QtWidgets.QApplication.processEvents()
+            result = import_capture_folder_to_mesh(
+                paths[0], blendshape, start_frame=1.0,
+                source_fps_override=source_fps_override)
+            self.timing_status.setText(
+                "Capture FPS: %.3g (%s)  |  Maya FPS: %.3g  |  Mesh direct"
+                % (result["sourceFps"], result["sourceFpsDetectedFrom"], result["mayaFps"])
+            )
+            self.log(
+                "CSV resampled and baked directly to BlendShape channels.\n"
+                "Controller rig and ARKit data nodes were bypassed.\n%s"
+                % json.dumps(result, indent=2)
+            )
+        except Exception as error:
+            self.log("CSV to Mesh import failed:\n%s" % error)
     def zero(self):
         self.activate_character()
         result = zero_animator_correction()
