@@ -1,6 +1,6 @@
 """ARkit For Animators facial animation tool for Maya.
 
-Capture keys live on ARKit_DATA_52. Animator-friendly controls contribute
+Capture keys live on Detail controls. Animator-friendly controls contribute
 additive corrections. The clamped result lives on FINAL_ARKIT_52 and may be
 connected to an existing ARKit blendShape.
 """
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import bisect
+import math
 import json
 import os
 import re
@@ -28,7 +29,7 @@ import maya.OpenMayaUI as omui
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 
-__version__ = "1.1.1"
+__version__ = "1.2"
 
 
 ARKIT_52 = (
@@ -86,6 +87,8 @@ CONTROL_LAYOUT = {
     "Squint_R": (-2.85, 2.10), "Squint_L": (2.85, 2.10),
     "Cheek_R": (-3.35, 0.40), "NoseSneer_R": (-1.30, 0.58),
     "NoseSneer_L": (1.30, 0.58), "Cheek_L": (3.35, 0.40),
+    "CheekPuff": (2.20, -3.15),
+    "MouthShift": (0.0, -1.68),
     "MouthCorner_R": (-2.00, -1.50), "UpperLip": (0.0, -0.85),
     "MouthCorner_L": (2.00, -1.50), "Pucker_Funnel": (-2.20, -3.15),
     "LowerLip": (0.0, -2.62), "Jaw": (0.0, -3.82),
@@ -117,16 +120,18 @@ PICKER_UI_LAYOUT = {
     "EyeAim_L": (2, 6, 2), "EyeWide_L": (2, 8, 2),
     "Blink_R": (3, 0, 2), "Squint_R": (3, 2, 2),
     "Squint_L": (3, 6, 2), "Blink_L": (3, 8, 2),
-    "Cheek_R": (4, 0, 2), "NoseSneer_R": (4, 3, 2),
-    "NoseSneer_L": (4, 5, 2), "Cheek_L": (4, 8, 2),
-    "MouthCorner_R": (5, 2, 2), "UpperLip": (5, 4, 2), "MouthCorner_L": (5, 6, 2),
-    "Pucker_Funnel": (6, 0, 2), "LowerLip": (6, 4, 2), "Jaw": (7, 4, 2),
+    "Cheek_R": (4, 0, 2), "NoseSneer_R": (4, 2, 2),
+    "NoseSneer_L": (4, 6, 2), "Cheek_L": (4, 8, 2),
+    "MouthCorner_R": (6, 2, 2), "UpperLip": (5, 4, 2), "MouthCorner_L": (6, 6, 2),
+    "Pucker_Funnel": (7, 2, 2), "LowerLip": (7, 4, 2), "Jaw": (8, 4, 2),
+    "CheekPuff": (7, 6, 2), "MouthShift": (6, 4, 2),
 }
 
 # Translation channels that have no animation purpose on one-axis controls.
 # Keep these locked and hidden so the Channel Box only exposes useful axes.
 UNUSED_CONTROL_AXES = {
     "Pucker_Funnel": ("Y",),
+    "MouthShift": ("Y",),
     "EyeWide_L": ("X",),
     "EyeWide_R": ("X",),
 }
@@ -162,11 +167,14 @@ MAPPING = {
     ("Squint_R", "Y"): [("eyeSquintRight", 1.0, "pos")],
     ("NoseSneer_L", "Y"): [("noseSneerLeft", 1.0, "pos")],
     ("NoseSneer_R", "Y"): [("noseSneerRight", 1.0, "pos")],
-    ("Cheek_L", "Y"): [("cheekSquintLeft", .8, "pos"), ("cheekPuff", .35, "pos")],
-    ("Cheek_R", "Y"): [("cheekSquintRight", .8, "pos"), ("cheekPuff", .35, "pos")],
-    ("MouthCorner_L", "X"): [("mouthStretchLeft", 1.0, "neg"), ("mouthLeft", .5, "pos")],
+    ("Cheek_L", "Y"): [("cheekSquintLeft", .8, "pos")],
+    ("Cheek_R", "Y"): [("cheekSquintRight", .8, "pos")],
+    ("CheekPuff", "Y"): [("cheekPuff", 1.0, "pos")],
+    # Front view: character left is screen right. Pull outward to stretch.
+    ("MouthShift", "X"): [("mouthLeft", 1.0, "pos"), ("mouthRight", 1.0, "neg")],
+    ("MouthCorner_L", "X"): [("mouthStretchLeft", 1.0, "pos")],
     ("MouthCorner_L", "Y"): [("mouthSmileLeft", 1.0, "pos"), ("mouthFrownLeft", 1.0, "neg")],
-    ("MouthCorner_R", "X"): [("mouthStretchRight", 1.0, "pos"), ("mouthRight", .5, "neg")],
+    ("MouthCorner_R", "X"): [("mouthStretchRight", 1.0, "neg")],
     ("MouthCorner_R", "Y"): [("mouthSmileRight", 1.0, "pos"), ("mouthFrownRight", 1.0, "neg")],
     ("UpperLip", "X"): [("mouthRollUpper", 1.0, "pos")],
     ("UpperLip", "Y"): [("mouthShrugUpper", 1.0, "pos"), ("mouthUpperUpLeft", .5, "pos"), ("mouthUpperUpRight", .5, "pos")],
@@ -629,6 +637,53 @@ def _create_vroid_emotion_control():
     return ctrl
 
 
+DETAIL_GROUPS = {
+    "Eye_R": [a for a in ARKIT_52 if a.startswith("eye") and a.endswith("Right")],
+    "Eye_L": [a for a in ARKIT_52 if a.startswith("eye") and a.endswith("Left")],
+    "Brow": [a for a in ARKIT_52 if a.startswith("brow")],
+    "Cheek_Nose": [a for a in ARKIT_52 if a.startswith(("cheek", "nose"))],
+    "Jaw_Tongue": [a for a in ARKIT_52 if a.startswith(("jaw", "tongue"))],
+    "Mouth_R": [a for a in ARKIT_52 if a.startswith("mouth") and a.endswith("Right")],
+    "Mouth_L": [a for a in ARKIT_52 if a.startswith("mouth") and a.endswith("Left")],
+    "Lips": [a for a in ARKIT_52 if a.startswith("mouth") and not a.endswith(("Left", "Right"))],
+}
+DETAIL_POS = [( -6.4,3.6),(6.4,3.6),(-6.4,6),(6.4,6),(-6.4,-4),
+              (-6.4,-1.5),(6.4,-1.5),(6.4,-4)]
+
+
+def detail_plugs():
+    return {a: _control_node("Detail_" + group) + "." + a
+            for group, channels in DETAIL_GROUPS.items() for a in channels}
+
+
+def ensure_details():
+    for (group, channels), (x, y) in zip(DETAIL_GROUPS.items(), DETAIL_POS):
+        ctrl = _control_node("Detail_" + group)
+        if not cmds.objExists(ctrl):
+            points = [(-.63,-.31),(.63,-.31),(.75,0),(.63,.31),(-.63,.31),(-.75,0),(-.63,-.31)]
+            ctrl = cmds.curve(name=ctrl, degree=1, point=[(x+i,y+j,0) for i,j in points])
+            cmds.parent(ctrl, RIG_GROUP, relative=True)
+            cmds.setAttr(ctrl+".overrideEnabled", 1)
+            cmds.setAttr(ctrl+".overrideColor", 18 if x>0 else 21)
+            for attr in ("tx","ty","tz","rx","ry","rz","sx","sy","sz","v"):
+                cmds.setAttr(ctrl+"."+attr, lock=True, keyable=False, channelBox=False)
+        for a in channels:
+            src, dst = ctrl+"."+a, DATA_NODE+"."+a
+            if not cmds.objExists(src):
+                cmds.addAttr(ctrl, longName=a, attributeType="double", minValue=0, maxValue=1, keyable=True)
+            if not cmds.isConnected(src, dst):
+                if cmds.connectionInfo(dst, isDestination=True) or cmds.getAttr(dst):
+                    raise RuntimeError("Existing capture data on " + dst + ". Use a clean rig copy.")
+                cmds.connectAttr(src, dst)
+
+
+def validate_detail_rig():
+    return [a for a, p in detail_plugs().items()
+            if not cmds.objExists(p) or not cmds.isConnected(p, DATA_NODE+"."+a)
+            or not cmds.objExists(_with_namespace("ARKit_SUM_"+a))
+            or not cmds.isConnected(DATA_NODE+"."+a, _with_namespace("ARKit_SUM_"+a)+".input1D[0]")]
+
+
 def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
     create_data_nodes()
     if vroid is None:
@@ -652,6 +707,7 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
             cmds.setAttr(dst, 0.0)
             if cmds.objExists(zero) and not cmds.referenceQuery(zero, isNodeReferenced=True):
                 cmds.delete(zero)
+    ensure_details()
     controls = []
     for name, (x, y) in CONTROL_LAYOUT.items():
         if vroid and name.startswith("NoseSneer"):
@@ -676,41 +732,10 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
         if name in ("Squint_L", "Squint_R") and not vroid:
             # Standard ARKit keeps the original X -> cheekSquint behavior.
             cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", channelBox=False)
             cmds.setAttr(ctrl + ".translateX", keyable=True)
-        if name.startswith("BrowDown"):
-            # BrowDown is a single-axis pull-down control: Y 0..-1 only.
-            cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-travel_y, 0), ety=(1, 1))
+        if name.startswith(("Brow", "Cheek", "NoseSneer", "Blink")):
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name == "BrowInner" or name.startswith("BrowOuter"):
-            # BrowInner/BrowOuter only move upward from the neutral pose.
-            cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
-            cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name.startswith("Cheek"):
-            # Cheek uses positive Y only.
-            cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
-            cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name.startswith("NoseSneer"):
-            # NoseSneer uses positive Y only.
-            cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
-            cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name.startswith("Blink"):
-            # Blink is pulled downward: neutral at 0, fully closed at -1.
-            cmds.setAttr(ctrl + ".translateX", lock=False)
-            cmds.setAttr(ctrl + ".translateX", 0)
-            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(-travel_y, 0), ety=(1, 1))
-            cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name.startswith("EyeWide"):
-            # EyeWide is a single-axis upward control: Y 0..1 only.
-            cmds.transformLimits(ctrl, ty=(0, travel_y), ety=(1, 1))
         elif name in ("UpperLip", "LowerLip"):
             # Lip roll is an explicit 0..1 custom channel, not X movement.
             roll_attr = "mouthRollUpper" if name == "UpperLip" else "mouthRollLower"
@@ -721,15 +746,12 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.cutKey(ctrl + ".translateX", clear=True)
             cmds.setAttr(ctrl + ".translateX", 0)
-            if name == "UpperLip":
-                cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1), ty=(0, travel_y), ety=(1, 1))
-            else:
-                cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1))
+            cmds.transformLimits(ctrl, tx=(0, 0), etx=(1, 1))
             cmds.setAttr(ctrl + ".translateX", lock=True, keyable=False, channelBox=False)
-        elif name == "Jaw":
-            # Jaw opens only downward. Positive Y has no ARKit mapping.
-            cmds.transformLimits(ctrl, tx=(-travel_x, travel_x), etx=(1, 1),
-                                 ty=(-travel_y, 0), ety=(1, 1))
+        elif name in ("MouthCorner_L", "MouthCorner_R"):
+            limits = (0, travel_x) if name.endswith("_L") else (-travel_x, 0)
+            cmds.transformLimits(ctrl, tx=limits, etx=(1, 1))
+        # Other mapped axes keep the symmetric limits initialized above.
         for axis in _unused_control_axes(name, vroid):
             plug = ctrl + ".translate" + axis
             cmds.setAttr(plug, lock=False)
@@ -782,44 +804,52 @@ def _style_control_curve(ctrl, name):
     for shape in shapes:
         try: cmds.delete(shape)
         except RuntimeError: pass
-    sx, sy = CONTROL_SCALE.get(name, (.42, .30))
-    # ZERO scales visible translation to 40%; enlarge local CV dimensions so
-    # the resting controller silhouette keeps its original readable size.
-    sx /= CONTROL_WORLD_TRAVEL
-    sy /= CONTROL_WORLD_TRAVEL
-    if name.startswith("EyeAim"):
-        # Diamond boundary makes the two-axis nature immediately readable.
-        points = [(0, sy*1.35, 0), (sx*1.35, 0, 0), (0, -sy*1.35, 0),
-                  (-sx*1.35, 0, 0), (0, sy*1.35, 0)]
-        temp = cmds.curve(degree=1, point=points)
-    elif name.startswith("Brow"):
-        points = [(-sx, -.08, 0), (-sx*.45, sy*.55, 0), (0, sy, 0),
-                  (sx*.45, sy*.55, 0), (sx, -.08, 0)]
-        temp = cmds.curve(degree=1, point=points)
-    elif name.startswith(("Eye", "Blink", "Squint")):
-        points = [(-sx, 0, 0), (-sx*.45, sy, 0), (sx*.45, sy, 0), (sx, 0, 0),
-                  (sx*.45, -sy, 0), (-sx*.45, -sy, 0), (-sx, 0, 0)]
-        temp = cmds.curve(degree=1, point=points)
-    elif name.startswith("MouthCorner"):
-        points = [(0, sy, 0), (sx, 0, 0), (0, -sy, 0), (-sx, 0, 0), (0, sy, 0)]
-        temp = cmds.curve(degree=1, point=points)
-    elif name in ("UpperLip", "LowerLip"):
-        points = [(-sx, 0, 0), (-sx*.5, sy, 0), (0, sy*.25, 0), (sx*.5, sy, 0),
-                  (sx, 0, 0), (sx*.5, -sy, 0), (0, -sy*.25, 0), (-sx*.5, -sy, 0), (-sx, 0, 0)]
-        temp = cmds.curve(degree=1, point=points)
-    elif name == "Jaw":
-        points = [(-sx, sy*.65, 0), (0, -sy, 0), (sx, sy*.65, 0), (0, sy, 0), (-sx, sy*.65, 0)]
-        temp = cmds.curve(degree=1, point=points)
+    import math
+    # Static tracks live beside the keyed transform under the same ZERO.
+    zero = cmds.listRelatives(ctrl, parent=True, fullPath=True)[0]
+    track = zero + "|ARKit_Track_" + name
+    if cmds.objExists(track):
+        cmds.delete(track)
+    x, y = [cmds.transformLimits(ctrl, query=True, **{flag: True})
+            for flag in ("tx", "ty")]
+    if x[0] == x[1]:
+        path = [(0, y[0]), (0, y[1])]
+        rx, ry = (.73, .26) if name.startswith("Brow") or name.endswith("Lip") else (.49, .29)
+    elif y[0] == y[1]:
+        path = [(x[0], 0), (x[1], 0)]
+        rx, ry = .29, .49
     else:
-        temp = cmds.circle(normal=(0, 0, 1), radius=sx, sections=12)[0]
-        cmds.scale(1, sy/max(sx, .001), 1, temp + ".cv[*]", relative=True, objectSpace=True)
+        path = [(x[0], y[0]), (x[1], y[0]), (x[1], y[1]),
+                (x[0], y[1]), (x[0], y[0])]
+        rx = ry = .42
+    if name.startswith("EyeAim"):
+        # Enclose diagonal travel plus the pupil without changing XY limits.
+        path = [(1.9 * math.cos(i * math.pi / 32), 1.9 * math.sin(i * math.pi / 32))
+                for i in range(64)]
+        path.append(path[0])
+    rail = cmds.curve(name="ARKit_Track_" + name, degree=1,
+                      point=[(a, b, -.08) for a, b in path])
+    rail = cmds.parent(rail, zero, relative=True)[0]
+    cmds.setAttr(rail + ".overrideEnabled", 1)
+    cmds.setAttr(rail + ".overrideDisplayType", 2)
+    cmds.setAttr(rail + ".overrideColor", 18)
+    if name.startswith("EyeAim"):
+        cmds.setAttr(rail + ".overrideRGBColors", 1)
+        cmds.setAttr(rail + ".overrideColorRGB", .55, .86, 1.0)
+        for shape in cmds.listRelatives(rail, shapes=True, fullPath=True):
+            cmds.setAttr(shape + ".lineWidth", 1.6)
+    points = [(rx * math.cos(i * math.pi / 12), ry * math.sin(i * math.pi / 12), 0)
+              for i in range(24)]
+    temp = cmds.curve(degree=1, point=points + points[:1])
+    cmds.setAttr(ctrl + ".overrideEnabled", 0)
     for shape in cmds.listRelatives(temp, shapes=True, fullPath=True) or []:
         cmds.parent(shape, ctrl, shape=True, relative=True)
     cmds.delete(temp)
-    color = 17 if "_L" in name else (13 if "_R" in name else 14)
+    color = 18 if "_L" in name else (21 if "_R" in name else 17)
     for shape in cmds.listRelatives(ctrl, shapes=True, fullPath=True) or []:
         cmds.setAttr(shape + ".overrideEnabled", 1)
         cmds.setAttr(shape + ".overrideColor", color)
+        cmds.setAttr(shape + ".lineWidth", 2.5)
     if cmds.objExists(ctrl + ".selectionChildHighlighting"):
         cmds.setAttr(ctrl + ".selectionChildHighlighting", 0)
 
@@ -855,12 +885,11 @@ def create_face_guide(vroid=None):
             (-2.0, -5.8, .15), (0, -6.7, .15), (2.0, -5.8, .15), (3.6, -3.4, .15),
             (4.7, .2, .15), (5.2, 3.5, .15), (4.7, 6.5, .15), (2.7, 8.4, .15),
             (0, 9.0, .15), (-2.7, 8.4, .15), (-4.7, 6.5, .15)]
+    for _ in range(3):
+        head = [tuple(a + t * (b - a) for a, b in zip(p, q))
+                for p, q in zip(head, head[1:]) for t in (.25, .75)]
+        head.append(head[0])
     curves.append(cmds.curve(name="ARKit_GUIDE_Head", degree=1, point=head))
-    for side in (-1, 1):
-        cx = 2.8 * side
-        eye = [(cx-1.0, 3.5, .15), (cx, 4.15, .15), (cx+1.0, 3.5, .15),
-               (cx, 2.9, .15), (cx-1.0, 3.5, .15)]
-        curves.append(cmds.curve(name="ARKit_GUIDE_Eye", degree=1, point=eye))
     nose = [(0, 3.0, .15), (-.65, .5, .15), (0, .1, .15), (.65, .5, .15), (0, 3.0, .15)]
     mouth = [(-2.3, -1.5, .15), (-1.0, -1.0, .15), (0, -1.35, .15), (1.0, -1.0, .15),
              (2.3, -1.5, .15), (1.0, -2.0, .15), (0, -1.75, .15), (-1.0, -2.0, .15), (-2.3, -1.5, .15)]
@@ -884,6 +913,20 @@ def _delete_network_nodes():
              and cmds.nodeType(node) in allowed_types
              and ((":" not in node and not ACTIVE_NAMESPACE)
                   or node.rsplit(":", 1)[0] == ACTIVE_NAMESPACE)]
+    # Isolate the disposable graph before Maya cascades orphan deletion
+    # into capture/animator network nodes during a rebuild.
+    disposable = set(nodes)
+    for node in nodes:
+        outputs = cmds.listConnections(node, source=False, destination=True,
+                                       connections=True, plugs=True) or []
+        for src, dst in zip(outputs[::2], outputs[1::2]):
+            if dst.split(".", 1)[0] not in disposable:
+                cmds.disconnectAttr(src, dst)
+        pairs = cmds.listConnections(node, source=True, destination=False,
+                                     connections=True, plugs=True) or []
+        for dst, src in zip(pairs[::2], pairs[1::2]):
+            if src.split(".", 1)[0] not in disposable:
+                cmds.disconnectAttr(src, dst)
     if nodes: cmds.delete(nodes)
 
 
@@ -926,6 +969,72 @@ def build_vroid_mapping():
     return connected
 
 
+# Fine corrections on primary controls for channels without a dedicated axis.
+FINE_CORRECTIONS = {
+    "Jaw": ["jawForward", "tongueOut"],
+    "UpperLip": ["mouthClose", "mouthUpperUpLeft", "mouthUpperUpRight"],
+    "LowerLip": ["mouthLowerDownLeft", "mouthLowerDownRight"],
+    **{"MouthCorner_" + side: ["mouthStretch"+suffix, "mouthPress"+suffix,
+                               "mouthDimple"+suffix]
+       for side, suffix in (("L", "Left"), ("R", "Right"))},
+}
+
+
+def setup_corrections():
+    offsets = {}
+    for name, channels in FINE_CORRECTIONS.items():
+        ctrl = _control_node(name)
+        for a in channels:
+            offsets[a] = _ensure_attr(ctrl, a+"Adjust", minimum=-1, maximum=1)
+    for part in ("Upper", "Lower"):
+        cmds.addAttr(_control_node(part+"Lip")+".mouthRoll"+part, edit=True, minValue=-1)
+    return offsets
+
+
+def _signed_delta(source, control, axis, channel, weight, side, targets):
+    """Reduce the active expression first. Only excess drives its opposite."""
+    tag = control + "_" + axis + "_" + channel
+    mult = cmds.createNode("multiplyDivide", name="ARKit_MAP_MULT_"+tag)
+    cmds.connectAttr(source, mult+".input1X")
+    cmds.setAttr(mult+".input2X", weight if side == "pos" else -weight)
+    delta = mult+".outputX"
+    opposite = [(a,w) for a,w,s in targets if s != side]
+    if not opposite:
+        return delta
+    # For a grouped opposite (lower lips), wait until both sides release.
+    threshold = None
+    for a,w in opposite:
+        plug = DATA_NODE+"."+a
+        if w != weight:
+            scale = cmds.createNode("multiplyDivide", name="ARKit_MAP_SCALE_"+tag)
+            cmds.connectAttr(plug, scale+".input1X")
+            cmds.setAttr(scale+".input2X", weight/w)
+            plug = scale+".outputX"
+        if threshold:
+            peak = cmds.createNode("condition", name="ARKit_MAP_PEAK_"+tag)
+            cmds.setAttr(peak+".operation", 2)
+            for pin in ("firstTerm","colorIfTrueR"):
+                cmds.connectAttr(plug, peak+"."+pin)
+            for pin in ("secondTerm","colorIfFalseR"):
+                cmds.connectAttr(threshold, peak+"."+pin)
+            plug = peak+".outColorR"
+        threshold = plug
+    sub = cmds.createNode("plusMinusAverage", name="ARKit_MAP_SUB_"+tag)
+    cmds.setAttr(sub+".operation", 2)
+    cmds.connectAttr(delta, sub+".input1D[0]")
+    cmds.connectAttr(threshold, sub+".input1D[1]")
+    positive = cmds.createNode("clamp", name="ARKit_MAP_EXCESS_"+tag)
+    cmds.setAttr(positive+".maxR", 1)
+    cmds.connectAttr(sub+".output1D", positive+".inputR")
+    switch = cmds.createNode("condition", name="ARKit_MAP_"+tag)
+    cmds.setAttr(switch+".operation", 2)
+    cmds.setAttr(switch+".secondTerm", 0)
+    cmds.connectAttr(delta, switch+".firstTerm")
+    cmds.connectAttr(positive+".outputR", switch+".colorIfTrueR")
+    cmds.connectAttr(delta, switch+".colorIfFalseR")
+    return switch+".outColorR"
+
+
 def build_mapping(blendshape=None, ensure_rig=True, vroid=None):
     if vroid is None:
         vroid = vroid_mode_enabled()
@@ -941,22 +1050,16 @@ def build_mapping(blendshape=None, ensure_rig=True, vroid=None):
     _delete_network_nodes()
     eye_mode = eye_rig_settings().get("mode", "BlendShape")
     contributions = {c: [] for c in ARKIT_52}
+    for a, plug in setup_corrections().items():
+        contributions[a].append(plug)
     for (control, axis), targets in MAPPING.items():
         _ensure_attr(ANIM_NODE, control + "_" + axis, minimum=-1.0, maximum=1.0)
         source = "%s.%s_%s" % (ANIM_NODE, control, axis)
         for channel, weight, side in targets:
             if eye_mode == "Joint" and control.startswith("EyeAim"):
                 continue
-            cond = cmds.createNode("condition", name="ARKit_MAP_%s_%s_%s" % (_safe(control), axis, _safe(channel)))
-            cmds.setAttr(cond + ".operation", 2 if side == "pos" else 4)  # greater/less than
-            cmds.connectAttr(source, cond + ".firstTerm")
-            cmds.setAttr(cond + ".secondTerm", 0)
-            cmds.connectAttr(source, cond + ".colorIfTrueR")
-            cmds.setAttr(cond + ".colorIfFalseR", 0)
-            mult = cmds.createNode("multiplyDivide", name="ARKit_MAP_MULT_%s_%s_%s" % (_safe(control), axis, _safe(channel)))
-            cmds.connectAttr(cond + ".outColorR", mult + ".input1X")
-            cmds.setAttr(mult + ".input2X", weight if side == "pos" else -weight)
-            contributions[channel].append(mult + ".outputX")
+            contributions[channel].append(
+                _signed_delta(source, control, axis, channel, weight, side, targets))
     for channel in ARKIT_52:
         _ensure_attr(DATA_NODE, channel, hidden=True, minimum=0.0, maximum=1.0)
         _ensure_attr(FINAL_NODE, channel, hidden=True, minimum=0.0, maximum=1.0)
@@ -967,7 +1070,8 @@ def build_mapping(blendshape=None, ensure_rig=True, vroid=None):
             cmds.connectAttr(plug, "%s.input1D[%d]" % (summ, i))
         clamp = cmds.createNode("clamp", name="ARKit_CLAMP_" + channel)
         cmds.setAttr(clamp + ".minR", 0); cmds.setAttr(clamp + ".maxR", 1)
-        cmds.connectAttr(summ + ".output1D", clamp + ".inputR")
+        if eye_mode != "Joint" or not channel.startswith("eyeLook"):
+            cmds.connectAttr(summ + ".output1D", clamp + ".inputR")
         cmds.connectAttr(clamp + ".outputR", FINAL_NODE + "." + channel, force=True)
     vroid_mapping = build_vroid_mapping() if vroid else {}
     connections = connect_all_blendshapes()
@@ -1430,12 +1534,16 @@ def build_eye_joint_mapping(settings=None):
                     raise RuntimeError("Eye joint channel already has a rig connection: " + destination)
             if cmds.getAttr(destination, lock=True):
                 raise RuntimeError("Eye joint channel is locked: " + destination)
-            mult = cmds.createNode(_double_linear_node_type("mult"),
-                                   name="ARKit_EYE_%s_%s_MULT" % (side, label))
-            add = cmds.createNode(_double_linear_node_type("add"),
-                                  name="ARKit_EYE_%s_%s_NEUTRAL" % (side, label))
-            cmds.connectAttr(_control_node("EyeAim_" + side) + ".translate" + control_axis,
-                             mult + ".input1")
+            mult = cmds.createNode(_double_linear_node_type("mult"), name="ARKit_EYE_%s_%s_MULT" % (side, label))
+            add = cmds.createNode(_double_linear_node_type("add"), name="ARKit_EYE_%s_%s_NEUTRAL" % (side, label))
+            diff = cmds.createNode("plusMinusAverage", name="ARKit_EYE_%s_%s_DIFF" % (side,label))
+            cmds.setAttr(diff+".operation", 2)
+            for a, _, direction in MAPPING[("EyeAim_"+side, control_axis)]:
+                cmds.connectAttr(detail_plugs()[a], diff+".input1D[%d]" % (direction=="neg"))
+            total = cmds.createNode(_double_linear_node_type("add"), name="ARKit_EYE_%s_%s_TOTAL" % (side,label))
+            cmds.connectAttr(diff+".output1D",total+".input1")
+            cmds.connectAttr(_control_node("EyeAim_"+side)+".translate"+control_axis, total+".input2")
+            cmds.connectAttr(total+".output",mult+".input1")
             travel = _control_travel("EyeAim_" + side, control_axis)
             cmds.setAttr(mult + ".input2",
                          (maximum / travel) * (-1.0 if invert else 1.0))
@@ -1483,9 +1591,10 @@ def _delete_eye_driver_nodes(settings=None):
                 cmds.setAttr(destination, float(neutral[index]))
 
     drivers = []
-    for node_type in (_double_linear_node_type("mult"),
-                      _double_linear_node_type("add")):
-        for node in cmds.ls(type=node_type) or []:
+    for node_type in (_double_linear_node_type("mult"), _double_linear_node_type("add"), "plusMinusAverage"):
+        for node in cmds.ls("ARKit_EYE_*") or []:
+            if cmds.nodeType(node) != node_type:
+                continue
             leaf = node.rsplit(":", 1)[-1]
             if leaf.startswith("ARKit_EYE_"):
                 drivers.append(node)
@@ -1599,9 +1708,14 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
     eye_settings = eye_rig_settings()
     if not os.path.isfile(path): raise RuntimeError("CSV file not found: " + path)
     with open(path, "r", encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(stream))
+        reader = csv.DictReader(stream)
+        if reader.fieldnames and len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError("Duplicate CSV headers")
+        rows = list(reader)
     if not rows: raise RuntimeError("CSV has no data rows.")
-    channel_headers = {h: _header_channel(h) for h in rows[0] if _header_channel(h)}
+    channel_headers = {h: _header_channel(h) for h in rows[0] if h and _header_channel(h)}
+    if set(channel_headers.values()) != set(ARKIT_52):
+        raise ValueError("Missing ARKit channels: " + ", ".join(sorted(set(ARKIT_52)-set(channel_headers.values()))))
     if not channel_headers: raise RuntimeError("No ARKit 52 columns were found in the CSV header.")
     frame_headers = [h for h in rows[0] if _normalized(h) in ("frame", "framenumber")]
     timestamp_headers = [h for h in rows[0] if _normalized(h) in
@@ -1620,9 +1734,6 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
         if missing:
             raise RuntimeError("Selected character does not contain a complete ARKit rig: " +
                                ", ".join(missing))
-    else:
-        create_animator_rig()
-        _validate_data_nodes()
     required_mapping_nodes = [_with_namespace("ARKit_SUM_jawOpen"),
                               _with_namespace("ARKit_SUM_mouthRollUpper"),
                               _with_namespace("ARKit_SUM_eyeBlinkLeft")]
@@ -1631,66 +1742,42 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
             "Controller mapping is not built. Click Create Animator Rig once, "
             "then import the CSV again."
         )
+    if validate_detail_rig():
+        raise RuntimeError("Build the V1.2 rig before importing.")
+    base = cmds.playbackOptions(query=True, minTime=True) if start_frame is None else float(start_frame)
+    plugs = detail_plugs()
+    controller_plugs = list(plugs.values())
+    if len(channel_headers) != len(set(channel_headers.values())) or None in rows[0]:
+        raise ValueError("Duplicate ARKit channels")
+    samples = []
+    first = None
+    for i, row in enumerate(rows):
+        seconds = i / detected_fps
+        if preserve_timing and (timestamp_headers or frame_headers):
+            stamp = float(row[(timestamp_headers or frame_headers)[0]])
+            if first is None:
+                first = stamp
+            seconds = (stamp - first) / (1 if timestamp_headers else detected_fps)
+        frame = base + seconds * maya_fps if preserve_timing else base + i
+        if not math.isfinite(frame) or (samples and frame <= samples[-1][0]):
+            raise ValueError("Invalid or duplicate sample time at row %d" % (i+2))
+        values = {a:float(row[h]) for h,a in channel_headers.items()}
+        for a, value in values.items():
+            if not 0 <= value <= 1:
+                raise ValueError("Expected 0..1 at row %d: %s" % (i+2,a))
+        samples.append((frame, values))
+    for p in controller_plugs:
+        if not cmds.getAttr(p, settable=True):
+            raise RuntimeError("Locked or driven channel: "+p)
     eye_connection_result = ({"connectedEyeJoints": [eye_settings.get("leftJoint"),
                                                        eye_settings.get("rightJoint")]}
                              if ACTIVE_NAMESPACE else build_eye_joint_mapping(eye_settings))
-    base = cmds.playbackOptions(query=True, minTime=True) if start_frame is None else float(start_frame)
-    controller_plugs = []
-    for control, axis in MAPPING:
-        plug = _control_driver_plug(control, axis)
-        if cmds.objExists(plug) and not cmds.getAttr(plug, lock=True):
-            controller_plugs.append(plug)
-    # CSV import replaces controller animation. Raw ARKit data stays at zero so
-    # the result is controller-driven, not an additive layer over hidden keys.
-    for plug in controller_plugs:
-        cmds.cutKey(plug, clear=True)
-        cmds.setAttr(plug, 0)
-    for channel in ARKIT_52:
-        data_plug = _ensure_attr(DATA_NODE, channel, hidden=True, minimum=0.0, maximum=1.0)
-        cmds.cutKey(data_plug, clear=True)
-        cmds.setAttr(data_plug, 0)
-
-    eye_samples = []
-    first_source_frame = None
-    first_timestamp = None
-    for row_index, row in enumerate(rows):
-        source_position = float(row_index)
-        if frame_headers:
-            try:
-                raw_frame = float(row[frame_headers[0]])
-                if first_source_frame is None: first_source_frame = raw_frame
-                source_position = raw_frame - first_source_frame
-            except (TypeError, ValueError): pass
-        if preserve_timing and timestamp_headers:
-            try:
-                timestamp = float(row[timestamp_headers[0]])
-                if first_timestamp is None: first_timestamp = timestamp
-                frame = base + (timestamp - first_timestamp) * maya_fps
-            except (TypeError, ValueError):
-                frame = base + source_position * maya_fps / detected_fps
-        elif preserve_timing:
-            frame = base + source_position * maya_fps / detected_fps
-        else:
-            frame = base + source_position
-        channel_values = {}
-        for header, channel in channel_headers.items():
-            try: channel_values[channel] = max(0.0, min(1.0, float(row[header])))
-            except (TypeError, ValueError): continue
-        eye_samples.append((frame, channel_values))
-        for (control, axis), targets in MAPPING.items():
-            plug = _control_driver_plug(control, axis)
-            if plug not in controller_plugs:
-                continue
-            candidates = []
-            for channel, weight, side in targets:
-                if channel not in channel_values or not weight:
-                    continue
-                value = min(1.0, channel_values[channel] / abs(weight))
-                candidates.append(value if side == "pos" else -value)
-            if candidates:
-                value = max(candidates, key=lambda candidate: abs(candidate))
-                value *= _control_travel(control, axis)
-                cmds.setKeyframe(plug, time=frame, value=value)
+    for p in controller_plugs:
+        cmds.cutKey(p, clear=True)
+        cmds.setAttr(p, 0)
+    for frame, values in samples:
+        for a, value in values.items():
+            cmds.setKeyframe(plugs[a], time=frame, value=value)
     timeline_end = max(base, frame)
     cmds.playbackOptions(minTime=base, maxTime=timeline_end,
                          animationStartTime=base, animationEndTime=timeline_end)
@@ -1719,7 +1806,7 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
     }
     result.update(eye_connection_result)
     result["eyeJointKeys"] = 0
-    result["eyeJointDriver"] = "EyeAim controller keys"
+    result["eyeJointDriver"] = "Detail 52 + EyeAim"
     result["eyeOutputMode"] = eye_settings.get("mode", "BlendShape")
     result["viewportSafety"] = enable_safe_viewport_evaluation()
     return result
@@ -1739,20 +1826,9 @@ def import_capture_folder(folder, start_frame=1.0, source_fps_override=None):
         raise RuntimeError("Source FPS must be greater than zero.")
     fps_source = ("Manual user input" if source_fps_override is not None
                   else selection["sourceFpsDetectedFrom"])
-    try:
-        _set_maya_fps(source_fps)
-        result = import_csv(
-            selection["path"], start_frame=start_frame, source_fps=source_fps,
-            preserve_timing=False, auto_detect_fps=False, maya_fps=source_fps)
-    finally:
-        # updateAnimation=True preserves seconds and lets Maya rescale key times
-        # from capture FPS back into the user's original scene FPS.
-        cmds.currentUnit(time=original_unit, updateAnimation=True)
-    keyed_plugs = []
-    for control, axis in MAPPING:
-        plug = _control_driver_plug(control, axis)
-        if cmds.objExists(plug) and (cmds.keyframe(plug, query=True, keyframeCount=True) or 0):
-            keyed_plugs.append(plug)
+    result = import_csv(selection["path"], start_frame=start_frame, source_fps=source_fps,
+                        preserve_timing=True, auto_detect_fps=False)
+    keyed_plugs = list(detail_plugs().values())
     key_times = []
     for plug in keyed_plugs:
         key_times.extend(cmds.keyframe(plug, query=True, timeChange=True) or [])
@@ -1775,7 +1851,7 @@ def import_capture_folder(folder, start_frame=1.0, source_fps_override=None):
         "originalMayaFps": original_fps,
         "restoredMayaFps": _maya_fps(),
         "start": start, "end": end,
-        "timingWorkflow": "capture FPS import -> restore Maya FPS",
+        "timingWorkflow": "sample times in scene FPS",
     })
     result["audioImport"] = import_capture_audio(folder, selection["path"], start)
     return result
@@ -1964,8 +2040,10 @@ def zero_animator_correction():
                     continue
                 cmds.setAttr(plug, 0)
                 reset.append(plug)
-    for plug in (_control_node("UpperLip") + ".mouthRollUpper",
-                 _control_node("LowerLip") + ".mouthRollLower"):
+    fine = [_control_node(name)+"."+a+"Adjust" for name, channels in FINE_CORRECTIONS.items()
+            for a in channels]
+    for plug in fine + [_control_node("UpperLip") + ".mouthRollUpper",
+                        _control_node("LowerLip") + ".mouthRollLower"]:
         if cmds.objExists(plug) and cmds.getAttr(plug, settable=True):
             cmds.setAttr(plug, 0)
             reset.append(plug)
@@ -2078,7 +2156,7 @@ def delete_generated_rig():
 
 
 def mapping_diagnostics(blendshape=None):
-    mapped = {item[0] for values in MAPPING.values() for item in values}
+    mapped = set(ARKIT_52) - set(validate_detail_rig())
     result = {"mappedChannels": sorted(mapped), "unmappedChannels": sorted(set(ARKIT_52) - mapped)}
     if blendshape and cmds.objExists(blendshape):
         vroid = vroid_mode_enabled()
@@ -2092,7 +2170,8 @@ def mapping_diagnostics(blendshape=None):
 
 
 def maya_main_window():
-    return wrapInstance(int(omui.MQtUtil.mainWindow()), QtWidgets.QWidget)
+    window = omui.MQtUtil.mainWindow()
+    return wrapInstance(int(window), QtWidgets.QWidget) if window else None
 
 
 def _close_tool_workspace():
@@ -2264,12 +2343,29 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                    ("Import CSV to Mesh", self.pick_csv_to_mesh)]
         for text, callback in buttons:
             button = QtWidgets.QPushButton(text); button.clicked.connect(callback); root.addWidget(button)
-        picker = QtWidgets.QGroupBox("Facial Picker — click to select Maya control")
+        self.picker_buttons = {}
+        detail = QtWidgets.QGroupBox("Detail 52  |  Select group, edit keys in Channel Box")
+        root.addWidget(detail)
+        layout = QtWidgets.QGridLayout(detail)
+        for i, (group, channels) in enumerate(DETAIL_GROUPS.items()):
+            b = QtWidgets.QPushButton(group.replace("_", " "))
+            b.setToolTip("\n".join(channels))
+            self._register_picker(b, "Detail_" + group)
+            layout.addWidget(b, i//4, i%4)
+        picker = QtWidgets.QGroupBox("Facial Picker   |   Shift + click to toggle")
         grid = QtWidgets.QGridLayout(picker); root.addWidget(picker)
-        grid.setHorizontalSpacing(10); grid.setVerticalSpacing(12)
+        grid.setHorizontalSpacing(6); grid.setVerticalSpacing(5)
+        for i, (label, mode) in enumerate((("Sel. ALL", "all"), ("Corrections", "main"), ("Detail 52", "detail"))):
+            btn = QtWidgets.QPushButton(label)
+            btn.setMinimumHeight(30)
+            btn.clicked.connect(partial(self.select_group, mode))
+            if not i:
+                btn.setStyleSheet("QPushButton {background:#87ded2;color:#10282a;font-weight:bold;border-radius:5px;} QPushButton:hover {background:#b2fff4;}")
+                btn.setToolTip("Select all correction and Detail controls for the active character")
+            grid.addWidget(btn, 0, (0, 3, 7)[i], 1, (3, 4, 3)[i])
         grid.setContentsMargins(10, 12, 10, 14)
         picker_colors = {
-            "brow": "#168c22", "eye": "#079b78", "mid": "#2637b8", "mouth": "#d51f26"
+            "brow": "#446044", "eye": "#236267", "mid": "#394e79", "mouth": "#813f53"
         }
         for name, (r, c, span) in PICKER_UI_LAYOUT.items():
             if name.startswith("Brow"):
@@ -2282,15 +2378,21 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                 color = picker_colors["mouth"]
             label = name.replace("Pucker_Funnel", "Pucker\nFunnel").replace("_", "\n")
             b = QtWidgets.QPushButton(label)
-            b.setMinimumSize(62, 40); b.setMaximumHeight(44)
+            b.setMinimumSize(62, 38); b.setMaximumHeight(40)
+            if name.startswith("EyeAim"):
+                color = "#087a93"
+                b.setText("◉  Eye Aim " + name[-1])
+            if name == "MouthShift":
+                b.setText("↔  Shift")
+            b.setToolTip(_control_node(name))
             b.setStyleSheet(
                 "QPushButton {background:%s;color:white;font-weight:bold;"
-                "border:1px solid rgba(255,255,255,40);padding:3px;}"
+                "border:1px solid rgba(255,255,255,40);border-radius:6px;padding:2px;}"
                 "QPushButton:hover {background:%s;border:1px solid white;}"
                 "QPushButton:pressed {padding-top:5px;}" % (color, color)
             )
-            b.clicked.connect(partial(self.select_control, name))
-            grid.addWidget(b, r, c, 1, span)
+            self._register_picker(b, name)
+            grid.addWidget(b, r+1, c, 1, span)
         for column in range(10):
             grid.setColumnStretch(column, 1)
         util = QtWidgets.QHBoxLayout(); root.addLayout(util)
@@ -2325,6 +2427,8 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.character_changed()
     def character_changed(self, _index=None):
         namespace = self.activate_character()
+        if hasattr(self, "picker_buttons"):
+            self.sync_picker()
         self.vroid_mode.blockSignals(True)
         self.vroid_mode.setChecked(vroid_mode_enabled())
         self.vroid_mode.blockSignals(False)
@@ -2486,11 +2590,60 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             "Selected %s. Use Maya Move/Rotate/Scale to fit the picker to the face.\n"
             "Manual offsets work in both Follow Head and World Fixed modes." % RIG_GROUP
         )
-    def select_control(self, name):
+    def _register_picker(self, button, name):
+        self.picker_buttons[name] = button
+        button.setCheckable(True)
+        button.setStyleSheet(button.styleSheet() +
+            "QPushButton:checked, QPushButton:checked:hover {background:#ffda68;"
+            "color:#201905;border:2px solid #fff3bf;border-radius:5px;font-weight:bold;}")
+        button.clicked.connect(partial(self.select_control, name))
+
+    def sync_picker(self, *_):
+        ns = self.character_combo.currentData() or ""
+        selected = {path.rsplit("|", 1)[-1] for path in
+                    (cmds.ls(selection=True, objectsOnly=True, long=True) or [])}
+        for name, button in self.picker_buttons.items():
+            button.setChecked(_with_namespace("ARKit_CTRL_" + name, ns) in selected)
+
+    def _pick(self, nodes):
+        shift = QtWidgets.QApplication.keyboardModifiers() & QtCore.Qt.ShiftModifier
+        if shift and isinstance(nodes, str):
+            cmds.select(nodes, toggle=True)
+        elif shift:
+            selected = set(cmds.ls(selection=True, long=True) or [])
+            missing = [p for p in cmds.ls(nodes, long=True) if p not in selected]
+            if missing:
+                cmds.select(missing, add=True)
+            else:
+                cmds.select(nodes, deselect=True)
+                self.sync_picker()
+                return False
+        else:
+            cmds.select(nodes, replace=True)
+        self.sync_picker()
+        return True
+
+    def select_group(self, mode, *_):
+        self.activate_character()
+        names = [] if mode == "detail" else list(CONTROL_LAYOUT) + ["Emotion"]
+        if mode != "main":
+            names.extend("Detail_" + group for group in DETAIL_GROUPS)
+        nodes = [_control_node(n) for n in names if cmds.objExists(_control_node(n))]
+        if not nodes:
+            self.log("Create Animator Rig first.")
+            return
+        active = self._pick(nodes)
+        self.log(("Selected" if active else "Deselected") + " %d facial controls." % len(nodes))
+
+    def select_control(self, name, *_):
         self.activate_character()
         node = _control_node(name)
-        if cmds.objExists(node): cmds.select(node, replace=True); self.log("Selected " + node)
-        else: self.log("Create Animator Rig first.")
+        if cmds.objExists(node):
+            self._pick(node)
+            self.log(("Selected " if self.picker_buttons[name].isChecked() else "Deselected ") + node)
+        else:
+            self.sync_picker()
+            self.log("Create Animator Rig first.")
     def pick_csv(self):
         self.activate_character()
         paths = cmds.fileDialog2(fileMode=3, caption="Select iPhone Facial Capture Folder")
@@ -2513,8 +2666,6 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
                     source_fps_override = value
                 self.log("Importing CSV and creating controller keys... Please wait.")
                 QtWidgets.QApplication.processEvents()
-                if not ACTIVE_NAMESPACE:
-                    create_animator_rig(); _validate_data_nodes()
                 if not ACTIVE_NAMESPACE:
                     save_eye_rig_settings(self.eye_setup_from_ui())
                 result = import_capture_folder(
@@ -2647,6 +2798,10 @@ def show(docked=False):
         retain=True,
         allowedArea="all",
     )
+    window = FacialToolWindow.INSTANCE
+    window.selection_job = cmds.scriptJob(event=["SelectionChanged", window.sync_picker],
+                                          parent=workspace_control)
+    window.sync_picker()
     if not docked:
         FacialToolWindow.INSTANCE.resize(560, 900)
     # Maya creates/reparents the dock tab asynchronously. Retry after each

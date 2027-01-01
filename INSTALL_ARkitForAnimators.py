@@ -20,12 +20,12 @@ def _install():
         return
 
     shelf_name = "Custom"
-    button_label = "ARk4Anm"
+    button_label = "ARkitForAnimators v1.2"
     command = (
         "import sys, importlib\n"
         "tool_path = %r\n"
-        "if tool_path not in sys.path:\n"
-        "    sys.path.insert(0, tool_path)\n"
+        "if tool_path in sys.path: sys.path.remove(tool_path)\n"
+        "sys.path.insert(0, tool_path)\n"
         "import arkit_facial_tool\n"
         "importlib.reload(arkit_facial_tool)\n"
         "arkit_facial_tool.show()\n"
@@ -34,7 +34,7 @@ def _install():
     shelf_top = mel.eval("$tmp=$gShelfTopLevel")
     if not cmds.shelfLayout(shelf_name, exists=True):
         cmds.shelfLayout(shelf_name, parent=shelf_top)
-    old_labels = (button_label, "ARkitForAnimators", "ARkit For Animators", "ARKit Facial")
+    old_labels = (button_label, "ARk4Anm", "ARkitForAnimators v1.3", "ARkitForAnimators", "ARkit For Animators", "ARKit Facial")
     for child in cmds.shelfLayout(shelf_name, query=True, childArray=True) or []:
         if cmds.objectTypeUI(child) == "shelfButton":
             if cmds.shelfButton(child, query=True, label=True) in old_labels:
