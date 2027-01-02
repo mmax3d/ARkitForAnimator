@@ -6,6 +6,8 @@ Autodesk Maya에서 Apple ARKit / Live Link Face CSV를 애니메이터용 페�
 
 [V1.2.1 설치 ZIP 다운로드](https://github.com/mmax3d/ARkitForAnimator/releases/download/v1.2.1/ARkitForAnimator-1.2.1.zip)
 
+[V1.2.1 한국어 PDF 매뉴얼 다운로드](https://github.com/mmax3d/ARkitForAnimator/releases/download/v1.2.1/ARkitForAnimators_v1.2.1_Manual_KO.pdf)
+
 ## v1.2.1 — VRoid 페이셜 캡처 개선
 
 - 턱 열림과 입 닫힘을 함께 계산하고, 미소와 A·O·U 모음이 겹칠 때 입이 과도하게 벌어지는 현상을 줄였습니다.
@@ -85,9 +87,8 @@ Maya 2025에서는 `multDoubleLinear/addDoubleLinear`, Maya 2026 이상에서는
 
 ## 매뉴얼
 
-- [ARkitForAnimators v1.0 한국어 PDF 매뉴얼](docs/ARkitForAnimators_v1.0_Manual_KO.pdf)
-
-> v1.2.1의 신규 기능은 위 변경사항과 CHANGELOG를 참고하세요.
+- [v1.2.1 한국어 매뉴얼 보기](docs/ARkitForAnimators_v1.2.1_Manual_KO.pdf) — Maya 2026 실제 화면으로 설치, CSV 가져오기, 피커, VRoid, 베이크를 설명합니다.
+- [이전 버전: v1.0 한국어 매뉴얼](docs/ARkitForAnimators_v1.0_Manual_KO.pdf)
 
 ## 요구 환경
 
