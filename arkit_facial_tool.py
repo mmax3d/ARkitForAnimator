@@ -29,7 +29,7 @@ import maya.OpenMayaUI as omui
 from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
 
-__version__ = "1.2"
+__version__ = "1.2.1"
 
 
 ARKIT_52 = (
@@ -140,7 +140,7 @@ UNUSED_CONTROL_AXES = {
 def _unused_control_axes(name, vroid=False):
     """Return mode-specific channels that should be locked and hidden."""
     axes = list(UNUSED_CONTROL_AXES.get(name, ()))
-    if vroid and name in ("Squint_L", "Squint_R"):
+    if vroid and name in ("Squint_L", "Squint_R", "Jaw"):
         axes.append("X")
     return tuple(axes)
 
@@ -218,6 +218,11 @@ VROID_EMOTION_CHANNELS = (
     ("Sorrow", "Fcl_ALL_Sorrow"),
     ("Surprised", "Fcl_ALL_Surprised"),
     ("Fun", "Fcl_ALL_Fun"),
+    ("MouthE", "Fcl_MTH_E"), ("MouthFun", "Fcl_MTH_Fun"),
+    ("MouthSurprised", "Fcl_MTH_Surprised"), ("MouthLarge", "Fcl_MTH_Large"),
+    ("EyeAngry", "Fcl_EYE_Angry"), ("EyeSorrow", "Fcl_EYE_Sorrow"),
+    ("EyeSurprised", "Fcl_EYE_Surprised"), ("BrowJoy", "Fcl_BRW_Joy"),
+    ("BrowSorrow", "Fcl_BRW_Sorrow"),
 )
 
 
@@ -566,6 +571,34 @@ def update_follow_switch_position():
         return False
 
 
+VROID_UNUSED = {"Cheek_L", "Cheek_R", "CheekPuff", "MouthShift", "NoseSneer_L", "NoseSneer_R"}
+VROID_INPUTS = {a for targets in VROID_MAPPING.values() for a, _ in targets} | {
+    "mouthShrugUpper","mouthShrugLower","mouthRollUpper","mouthRollLower"}
+
+
+def vroid_joints():
+    result = {}
+    for key, name in (("head", "J_Bip_C_Head"), ("leftJoint", "J_Adj_L_FaceEye"),
+                      ("rightJoint", "J_Adj_R_FaceEye")):
+        matches = cmds.ls(_with_namespace(name), type="joint") or []
+        if len(matches) == 1:
+            result[key] = matches[0]
+    return result
+
+
+def configure_vroid_eyes(settings):
+    previous = eye_rig_settings()
+    if settings["mode"] != "BlendShape":
+        for side in ("Left", "Right"):
+            key = side.lower()+"Joint"
+            joint = settings[key]
+            if not joint or not cmds.objExists(joint):
+                raise RuntimeError("Select both eye joints or use BlendShape mode.")
+            if previous.get(key) != joint or previous["mode"] == "BlendShape":
+                settings["neutral"+side] = list(cmds.getAttr(joint+".rotate")[0])
+    return save_eye_rig_settings(settings)
+
+
 def _create_vroid_emotion_control():
     """Create a selectable text control exposing keyable VRoid emotions."""
     ctrl = _with_namespace("ARKit_CTRL_Emotion")
@@ -618,11 +651,13 @@ def _create_vroid_emotion_control():
         cmds.addAttr(ctrl, longName="emotionChannels", attributeType="enum",
                      enumName="VRoid Emotions", keyable=False)
         cmds.setAttr(ctrl + ".emotionChannels", channelBox=True, lock=True)
+    supported = {a for node, _ in find_vroid_blendshapes() for a in _vroid_alias_map(node)}
     for attr, _target in VROID_EMOTION_CHANNELS:
         if not cmds.objExists(ctrl + "." + attr):
             cmds.addAttr(ctrl, longName=attr, attributeType="double",
                          minValue=0.0, maxValue=1.0, defaultValue=0.0,
                          keyable=True)
+        cmds.setAttr(ctrl+"."+attr, keyable=_target in supported)
     for attr in ("tx", "ty", "tz", "rx", "ry", "rz", "sx", "sy", "sz", "v"):
         cmds.setAttr(ctrl + "." + attr, lock=True, keyable=False, channelBox=False)
     cmds.setAttr(zero + ".translateX", 5.923)
@@ -693,24 +728,15 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
     if not cmds.objExists(RIG_GROUP):
         cmds.group(empty=True, name=RIG_GROUP)
     _ensure_placement_group()
-    if vroid:
-        # Standard VRoid expressions have no NoseSneer destination. Remove
-        # controls left over from an ARKit build instead of showing dead UI.
-        for side in ("L", "R"):
-            name = "NoseSneer_" + side
-            ctrl = _control_node(name)
-            zero = ctrl + "_ZERO"
-            dst = ANIM_NODE + "." + name + "_Y"
-            old_source = cmds.connectionInfo(dst, sourceFromDestination=True)
-            if old_source:
-                cmds.disconnectAttr(old_source, dst)
-            cmds.setAttr(dst, 0.0)
-            if cmds.objExists(zero) and not cmds.referenceQuery(zero, isNodeReferenced=True):
-                cmds.delete(zero)
+    # Preserve existing keyed transforms when switching modes.
+    for name in VROID_UNUSED:
+        zero = _control_node(name)+"_ZERO"
+        if cmds.objExists(zero):
+            cmds.setAttr(zero+".visibility", not vroid)
     ensure_details()
     controls = []
     for name, (x, y) in CONTROL_LAYOUT.items():
-        if vroid and name.startswith("NoseSneer"):
+        if vroid and name in VROID_UNUSED:
             continue
         ctrl = _control_node(name)
         zero = ctrl + "_ZERO"
@@ -729,7 +755,7 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
         # Re-apply compact travel limits when upgrading an existing rig.
         cmds.transformLimits(ctrl, tx=(-travel_x, travel_x), etx=(1, 1),
                              ty=(-travel_y, travel_y), ety=(1, 1))
-        if name in ("Squint_L", "Squint_R") and not vroid:
+        if name in ("Squint_L", "Squint_R", "Jaw") and not vroid:
             # Standard ARKit keeps the original X -> cheekSquint behavior.
             cmds.setAttr(ctrl + ".translateX", lock=False)
             cmds.setAttr(ctrl + ".translateX", keyable=True)
@@ -752,10 +778,13 @@ def create_animator_rig(head_controller=None, follow_head=False, vroid=None):
             limits = (0, travel_x) if name.endswith("_L") else (-travel_x, 0)
             cmds.transformLimits(ctrl, tx=limits, etx=(1, 1))
         # Other mapped axes keep the symmetric limits initialized above.
+        if name.startswith("EyeAim"):
+            cmds.setAttr(zero+".visibility", not vroid or eye_rig_settings()["mode"] != "BlendShape")
         for axis in _unused_control_axes(name, vroid):
             plug = ctrl + ".translate" + axis
             cmds.setAttr(plug, lock=False)
-            cmds.cutKey(plug, clear=True)
+            if cmds.keyframe(plug, query=True, keyframeCount=True):
+                raise RuntimeError("Existing axis animation: " + plug + ". Use a clean rig copy.")
             cmds.setAttr(plug, 0)
             limit_flag = "tx" if axis == "X" else "ty"
             enable_flag = "etx" if axis == "X" else "ety"
@@ -930,34 +959,72 @@ def _delete_network_nodes():
     if nodes: cmds.delete(nodes)
 
 
+def vroid_pose(inputs, live=False):
+    """Same bounded linear combinations for Maya DG and direct CSV baking."""
+    def mix(tag, *terms):
+        if not live:
+            return min(1., max(0., sum(value * w for value, w in terms)))
+        prefix = _with_namespace("ARKit_VROID_" + tag)
+        total = cmds.createNode("plusMinusAverage", name=prefix+"_sum")
+        for i, (plug, weight) in enumerate(terms):
+            if weight != 1:
+                mult = cmds.createNode("multiplyDivide", name=prefix+"_scale")
+                cmds.connectAttr(plug, mult+".input1X")
+                cmds.setAttr(mult+".input2X", weight)
+                plug = mult+".outputX"
+            cmds.connectAttr(plug, "%s.input1D[%d]" % (total, i))
+        limit = cmds.createNode("clamp", name=prefix+"_limit")
+        cmds.setAttr(limit+".maxR", 1)
+        cmds.connectAttr(total+".output1D", limit+".inputR")
+        return limit+".outputR"
+
+    def avg(name):
+        return mix(name, (inputs[name+"Left"], .5), (inputs[name+"Right"], .5))
+
+    result = {a:mix(a, *((inputs[k], w) for k,w in terms))
+              for a,terms in VROID_MAPPING.items()
+              if a not in {"Fcl_MTH_A","Fcl_MTH_U","Fcl_MTH_O","Fcl_MTH_Up","Fcl_MTH_Down",
+                           "Fcl_EYE_Joy_L","Fcl_EYE_Joy_R"}}
+    upper, lower = avg("mouthUpperUp"), avg("mouthLowerDown")
+    shrug_u, shrug_l = inputs["mouthShrugUpper"], inputs["mouthShrugLower"]
+    # Lip gap in units of full jaw opening. Up/Down translate the whole mouth.
+    gap = mix("Gap", (inputs["jawOpen"],1), (inputs["mouthClose"],-1),
+              (inputs["mouthFunnel"],.61), (upper,.08), (lower,.19),
+              (shrug_u,.24), (shrug_l,-.27), (inputs["mouthRollUpper"],.07),
+              (inputs["mouthRollLower"],-.05), (inputs["mouthPucker"],.02))
+    # Reserve room for opening caused by the smile and rounded vowels.
+    remain = mix("Reserve", (gap,1), (result["Fcl_MTH_Joy"],-.33))
+    def cap(tag, value, ceiling, factor):
+        excess = mix(tag+"Excess", (value,1), (ceiling,-factor))
+        return mix(tag, (value,1), (excess,-1))
+    o = cap("O", inputs["mouthFunnel"], remain, .86)
+    rest = mix("Rest", (remain,1), (o,-1.16))
+    u = cap("U", inputs["mouthPucker"], rest, 1.75)
+    result["Fcl_MTH_O"], result["Fcl_MTH_U"] = o, u
+    result["Fcl_MTH_A"] = mix("A", (rest,1), (u,-.57))
+    lift = [(upper,.14), (lower,-.13), (shrug_u,.48), (shrug_l,.36),
+            (inputs["mouthClose"],-.22), (inputs["jawOpen"],-.19),
+            (avg("mouthSmile"),.32), (o,.36)]
+    result["Fcl_MTH_Up"] = mix("Lift", *lift)
+    result["Fcl_MTH_Down"] = mix("Drop", *((p,-.55*w) for p,w in lift))
+    for side in ("Left","Right"):
+        # Joy closes much of the same lid as blink. Reserve closure for blink.
+        blink = inputs["eyeBlink"+side]
+        squint = mix("Squint"+side, (inputs["eyeSquint"+side],.32))
+        overflow = mix("Overflow"+side, (squint,1), (blink,1))
+        result["Fcl_EYE_Joy_"+side[0]] = mix("Joy"+side, (overflow,1), (blink,-1))
+    return result
+
+
 def build_vroid_mapping():
     """Convert FINAL_ARKIT_52 values into standard VRoid Fcl_ outputs."""
     output = _ensure_network(VROID_NODE)
     connected = {}
-    for target, sources in VROID_MAPPING.items():
-        target_plug = _ensure_attr(output, target, hidden=True, minimum=0.0, maximum=1.0)
-        summ = cmds.createNode("plusMinusAverage",
-                               name=_with_namespace("ARKit_VROID_SUM_" + _safe(target)))
-        cmds.setAttr(summ + ".operation", 1)
-        for index, (channel, weight) in enumerate(sources):
-            source = FINAL_NODE + "." + channel
-            if weight == 1.0:
-                cmds.connectAttr(source, "%s.input1D[%d]" % (summ, index))
-            else:
-                mult = cmds.createNode(
-                    "multiplyDivide",
-                    name=_with_namespace("ARKit_VROID_MULT_%s_%s" % (_safe(target), index)),
-                )
-                cmds.connectAttr(source, mult + ".input1X")
-                cmds.setAttr(mult + ".input2X", weight)
-                cmds.connectAttr(mult + ".outputX", "%s.input1D[%d]" % (summ, index))
-        clamp = cmds.createNode("clamp",
-                                name=_with_namespace("ARKit_VROID_CLAMP_" + _safe(target)))
-        cmds.setAttr(clamp + ".minR", 0.0)
-        cmds.setAttr(clamp + ".maxR", 1.0)
-        cmds.connectAttr(summ + ".output1D", clamp + ".inputR")
-        cmds.connectAttr(clamp + ".outputR", target_plug, force=True)
-        connected[target] = [channel for channel, _weight in sources]
+    pose = vroid_pose({a: FINAL_NODE+"."+a for a in ARKIT_52}, live=True)
+    for target, source in pose.items():
+        target_plug = _ensure_attr(output, target, hidden=True, minimum=0., maximum=1.)
+        cmds.connectAttr(source, target_plug, force=True)
+        connected[target] = source
     emotion_ctrl = _with_namespace("ARKit_CTRL_Emotion")
     if cmds.objExists(emotion_ctrl):
         for attr, target in VROID_EMOTION_CHANNELS:
@@ -985,8 +1052,13 @@ def setup_corrections():
     for name, channels in FINE_CORRECTIONS.items():
         ctrl = _control_node(name)
         for a in channels:
-            offsets[a] = _ensure_attr(ctrl, a+"Adjust", minimum=-1, maximum=1)
+            active = not vroid_mode_enabled() or a in VROID_INPUTS
+            plug = _ensure_attr(ctrl, a+"Adjust", minimum=-1, maximum=1)
+            cmds.setAttr(plug, keyable=active)
+            if active:
+                offsets[a] = plug
     for part in ("Upper", "Lower"):
+        cmds.setAttr(_control_node(part+"Lip")+".mouthRoll"+part, keyable=True)
         cmds.addAttr(_control_node(part+"Lip")+".mouthRoll"+part, edit=True, minValue=-1)
     return offsets
 
@@ -1446,8 +1518,9 @@ def import_capture_audio(folder, csv_path, start_frame=1.0):
         audio_node = cmds.sound(file=wav, name=base, offset=float(start_frame))
     else:
         cmds.setAttr(audio_node + ".offset", float(start_frame))
-    slider = mel.eval("$tmp=$gPlayBackSlider")
-    cmds.timeControl(slider, edit=True, sound=audio_node, displaySound=True)
+    if not cmds.about(batch=True):
+        slider = mel.eval("$tmp=$gPlayBackSlider")
+        cmds.timeControl(slider, edit=True, sound=audio_node, displaySound=True)
     return {"movie": movie, "wav": wav, "audioNode": audio_node,
             "wavExtracted": extracted}
 
@@ -1529,7 +1602,7 @@ def build_eye_joint_mapping(settings=None):
                 if is_our_driver:
                     cmds.disconnectAttr(incoming, destination)
                 elif cmds.nodeType(source_node).startswith("animCurve"):
-                    cmds.cutKey(destination, clear=True)
+                    raise RuntimeError("Eye joint already has animation: " + destination)
                 else:
                     raise RuntimeError("Eye joint channel already has a rig connection: " + destination)
             if cmds.getAttr(destination, lock=True):
@@ -1743,7 +1816,7 @@ def import_csv(path, start_frame=None, source_fps=30.0, preserve_timing=True,
             "then import the CSV again."
         )
     if validate_detail_rig():
-        raise RuntimeError("Build the V1.2 rig before importing.")
+        raise RuntimeError("Build the V1.2.1 rig before importing.")
     base = cmds.playbackOptions(query=True, minTime=True) if start_frame is None else float(start_frame)
     plugs = detail_plugs()
     controller_plugs = list(plugs.values())
@@ -1921,6 +1994,15 @@ def import_csv_to_mesh(path, blendshape, start_frame=1.0, source_fps=60.0):
     if not channel_headers:
         raise RuntimeError("No ARKit 52 columns were found in the CSV header.")
     aliases = _channel_alias_map(blendshape)
+    vr = not aliases and bool(_vroid_alias_map(blendshape))
+    if vr:
+        aliases = _vroid_alias_map(blendshape)
+        headers = {a:h for h,a in channel_headers.items()}
+        if set(headers) != set(ARKIT_52):
+            raise ValueError("VRoid retargeting requires all 52 ARKit inputs.")
+        rows = [dict(row, **vroid_pose({a:float(row[h]) for a,h in headers.items()}))
+                for row in rows]
+        channel_headers = {a:a for a in VROID_MAPPING if a in aliases}
     available = {channel: header for header, channel in channel_headers.items()
                  if channel in aliases}
     if not available:
@@ -1973,7 +2055,7 @@ def import_csv_to_mesh(path, blendshape, start_frame=1.0, source_fps=60.0):
     finally:
         cmds.undoInfo(closeChunk=True)
     return {
-        "mode": "Mesh direct",
+        "mode": "VRoid Mesh direct" if vr else "Mesh direct",
         "selectedCsv": os.path.normpath(path),
         "blendShape": blendshape,
         "sourceRows": len(rows),
@@ -2393,6 +2475,13 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             )
             self._register_picker(b, name)
             grid.addWidget(b, r+1, c, 1, span)
+        emotion = QtWidgets.QPushButton("Emotion")
+        emotion.setToolTip("VRoid expressions | Edit in Channel Box")
+        self._register_picker(emotion, "Emotion")
+        grid.addWidget(emotion, 9, 6, 1, 3)
+        self.vroid_mode.toggled.connect(self._vroid_defaults)
+        self.eye_mode.currentTextChanged.connect(self._filter_picker)
+        self._filter_picker()
         for column in range(10):
             grid.setColumnStretch(column, 1)
         util = QtWidgets.QHBoxLayout(); root.addLayout(util)
@@ -2411,6 +2500,7 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         self.follow_head.setChecked(bool(cmds.getAttr(switch_plug)) if cmds.objExists(switch_plug) else False)
         self.follow_head.blockSignals(False)
         self.load_eye_setup()
+        self._filter_picker()
 
     def log(self, value): self.status.setPlainText(value if isinstance(value, str) else json.dumps(value, indent=2))
     def activate_character(self):
@@ -2447,7 +2537,40 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         )
         self.refresh_blendshapes()
         self.load_eye_setup()
+        self._filter_picker()
         self.log("Active character: " + (namespace or "<Root>"))
+    def _vroid_defaults(self, enabled):
+        if enabled:
+            joints = vroid_joints()
+            if not self.head_edit.text():
+                self.head_edit.setText(joints.get("head",""))
+            if "leftJoint" in joints and "rightJoint" in joints and not eye_rig_settings().get("leftJoint"):
+                self.left_eye_edit.setText(joints["leftJoint"])
+                self.right_eye_edit.setText(joints["rightJoint"])
+                self.eye_mode.setCurrentText("Both")
+                self.eye_h_axis.setCurrentText("Z")
+                self.eye_v_axis.setCurrentText("X")
+                for box, flag in ((self.eye_v_invert,True),(self.eye_h_invert,False)):
+                    box.blockSignals(True)
+                    box.setChecked(flag)
+                    box.blockSignals(False)
+        else:
+            self.load_eye_setup()
+        self._filter_picker()
+
+    def _filter_picker(self, *_):
+        vr = self.vroid_mode.isChecked()
+        eyes = self.eye_mode.currentText() != "BlendShape"
+        for name, btn in self.picker_buttons.items():
+            visible = name != "Emotion"
+            if vr:
+                visible = name not in VROID_UNUSED and (eyes or not name.startswith("EyeAim"))
+            btn.setVisible(visible)
+            if name.startswith("Detail_"):
+                channels = DETAIL_GROUPS[name[7:]]
+                btn.setToolTip("\\n".join(a if not vr or a in VROID_INPUTS or (eyes and a.startswith("eyeLook"))
+                                          else a+" (CSV only)" for a in channels))
+
     def selected_bs(self): return self.bs_combo.currentText().split("  [")[0] if self.bs_combo.currentText() else None
     def refresh_blendshapes(self, _checked=None):
         self.activate_character()
@@ -2530,10 +2653,11 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             self.log(str(error))
     def apply_eye_setup(self, _checked=None):
         # UI initialization can emit signals before all widgets/settings exist.
-        if not hasattr(self, "eye_v_max"):
+        if not hasattr(self, "eye_v_max") or not cmds.objExists(RIG_GROUP):
             return
         try:
-            settings = save_eye_rig_settings(self.eye_setup_from_ui())
+            settings = (configure_vroid_eyes(self.eye_setup_from_ui()) if self.vroid_mode.isChecked()
+                        else save_eye_rig_settings(self.eye_setup_from_ui()))
             result = build_eye_joint_mapping(settings)
             self.log("Eye settings applied immediately.\n%s" % json.dumps(result, indent=2))
         except RuntimeError as error:
@@ -2559,6 +2683,8 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
             return
         head = self.head_edit.text().strip()
         vroid = self.vroid_mode.isChecked()
+        if vroid:
+            configure_vroid_eyes(self.eye_setup_from_ui())
         controls = create_animator_rig(
             head or None, self.follow_head.isChecked(), vroid=vroid)
         create_face_guide(vroid=vroid)
@@ -2566,6 +2692,8 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         blendshape = self.selected_bs()
         diagnostics = build_mapping(
             blendshape, ensure_rig=False, vroid=vroid)
+        if vroid:
+            build_eye_joint_mapping()
         self.log(
             "Data nodes ready: %s, %s, %s\n"
             "Created/repositioned %d controls with face guide.\n"
@@ -2628,7 +2756,8 @@ class FacialToolWindow(MayaQWidgetDockableMixin, QtWidgets.QWidget):
         names = [] if mode == "detail" else list(CONTROL_LAYOUT) + ["Emotion"]
         if mode != "main":
             names.extend("Detail_" + group for group in DETAIL_GROUPS)
-        nodes = [_control_node(n) for n in names if cmds.objExists(_control_node(n))]
+        nodes = [_control_node(n) for n in names if cmds.objExists(_control_node(n))
+                 and n in self.picker_buttons and not self.picker_buttons[n].isHidden()]
         if not nodes:
             self.log("Create Animator Rig first.")
             return

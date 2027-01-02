@@ -1,10 +1,18 @@
-# ARkitForAnimators v1.2
+# ARkitForAnimators v1.2.1
 
 Autodesk Maya에서 Apple ARKit / Live Link Face CSV를 애니메이터용 페이셜 컨트롤 리그에 베이크하는 도구입니다.
 
 청강 융합콘텐츠스쿨 김도형 교수
 
-[V1.2 설치 ZIP 다운로드](https://github.com/mmax3d/ARkitForAnimator/releases/download/v1.2/ARkitForAnimator-1.2.zip)
+[V1.2.1 설치 ZIP 다운로드](https://github.com/mmax3d/ARkitForAnimator/releases/download/v1.2.1/ARkitForAnimator-1.2.1.zip)
+
+## v1.2.1 — VRoid 페이셜 캡처 개선
+
+- 턱 열림과 입 닫힘을 함께 계산하고, 미소와 A·O·U 모음이 겹칠 때 입이 과도하게 벌어지는 현상을 줄였습니다.
+- 입술 상하 이동과 말아 넣기를 반영하고, 눈을 감을 때 찡그림의 영향을 줄였습니다.
+- VRoid 컨트롤 리그와 Import CSV to Mesh가 같은 표정 변환식을 사용합니다. 리그에서는 Detail 52에 원본 키를 유지합니다.
+
+기존 VRoid 리그는 씬 복사본에서 새로 생성하고 원본 CSV를 다시 적용하세요. Import CSV to Mesh는 기존 연결을 교체하므로 리그 없는 복사본에서 사용하세요.
 
 ## v1.2 — 2027-01-02
 
@@ -59,7 +67,7 @@ Autodesk Maya에서 Apple ARKit / Live Link Face CSV를 애니메이터용 페�
 1. 이 저장소를 ZIP으로 다운로드하거나 Clone합니다.
 2. 폴더 전체를 원하는 설치 위치에 둡니다.
 3. `INSTALL_ARkitForAnimators.py`를 Maya 뷰포트로 드래그 앤 드롭합니다.
-4. Custom Shelf에 생성된 `ARkitForAnimators v1.2` 버튼을 클릭합니다.
+4. Custom Shelf에 생성된 `ARkitForAnimators v1.2.1` 버튼을 클릭합니다.
 
 ## CSV 임포트 모드
 
@@ -79,7 +87,7 @@ Maya 2025에서는 `multDoubleLinear/addDoubleLinear`, Maya 2026 이상에서는
 
 - [ARkitForAnimators v1.0 한국어 PDF 매뉴얼](docs/ARkitForAnimators_v1.0_Manual_KO.pdf)
 
-> v1.2의 신규 기능은 위 변경사항과 CHANGELOG를 참고하세요.
+> v1.2.1의 신규 기능은 위 변경사항과 CHANGELOG를 참고하세요.
 
 ## 요구 환경
 
